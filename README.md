@@ -1,6 +1,9 @@
 # MeshLink
 
-MeshLink is an Android Kotlin application for private messaging between nearby devices without internet infrastructure. Built with Kotlin and Jetpack Compose, it uses Bluetooth Low Energy (BLE) for direct links and AODV routing to forward messages through other participating phones.
+> **Status: Android Version Completed ✅**
+> The Android release of MeshLink is complete and validated on physical Android devices with full unit test, lint, and build verification.
+
+MeshLink is an Android Kotlin application for private, emergency-ready messaging between nearby devices without internet infrastructure. Built with Kotlin and Jetpack Compose, it uses Bluetooth Low Energy (BLE) for direct links and AODV routing to forward messages through other participating phones.
 
 ## Features
 
@@ -52,11 +55,27 @@ The teal waveform uses recognizer `onRmsChanged` callbacks. Some recognizers do 
 
 ## Screenshots
 
-These are existing UI validation captures, not promises of identical appearance on every device.
+### Light Theme
 
 | Chats | Conversation | Nearby |
 | --- | --- | --- |
-| ![Chats](verification/ui-review/phone/phone-light-chats.png) | ![Conversation](verification/ui-review/phone/phone-light-conversation.png) | ![Nearby](verification/ui-review/phone/phone-dark-nearby.png) |
+| ![Chats (Light)](verification/ui-review/phone/phone-light-chats.png) | ![Conversation (Light)](verification/ui-review/phone/phone-light-conversation.png) | ![Nearby (Light)](verification/ui-review/phone/phone-light-nearby.png) |
+
+| Settings | Network Events |
+| --- | --- |
+| ![Settings (Light)](verification/ui-review/phone/phone-light-settings.png) | ![Network Events (Light)](verification/ui-review/phone/phone-light-events.png) |
+
+### Dark Theme
+
+| Chats | Conversation | Nearby |
+| --- | --- | --- |
+| ![Chats (Dark)](verification/ui-review/phone/phone-dark-chats.png) | ![Conversation (Dark)](verification/ui-review/phone/phone-dark-conversation.png) | ![Nearby (Dark)](verification/ui-review/phone/phone-dark-nearby.png) |
+
+| Settings | Network Events |
+| --- | --- |
+| ![Settings (Dark)](verification/ui-review/phone/phone-dark-settings.png) | ![Network Events (Dark)](verification/ui-review/phone/phone-dark-events.png) |
+
+*Note: These captures showcase the Material 3 Light and Dark UI across core screens. Newly added flows (Profile Setup, QR Pairing Scanner, Local Channels, History Search, GPS Pin Cards, and Bluetooth-Off Emergency Pop-up) follow the same theme system.*
 
 ## Requirements
 
@@ -81,21 +100,22 @@ Add `--offline` when required dependencies are already cached. Windows users can
 ## Android permissions
 
 - Bluetooth scan, connect, and advertise permissions on Android 12+.
-- Legacy Bluetooth and location permissions for discovery on older Android versions.
-- Microphone permission for optional speech input.
+- Legacy Bluetooth and location permissions (including background location on Android 10–11) for BLE discovery on older Android versions, plus optional on-demand GPS location for offline coordinate pin sharing.
+- Camera permission for offline QR code pairing and verification.
+- Microphone permission for optional on-device speech-to-text input.
 - Notification permission on Android 13+ for message and service notifications.
-- Foreground service and connected-device service declarations for background mesh operation.
+- Foreground service, connected-device service, boot-completed, unrestricted battery exemption, and Display over other apps (`SYSTEM_ALERT_WINDOW`) permissions for always-on background emergency relay and Bluetooth-off on-screen alerts.
 
-Microphone hardware is optional. Android background restrictions and vendor battery policies can affect mesh availability.
+Camera and microphone hardware are optional. Android background restrictions and vendor battery policies can affect mesh availability.
 
 ## Try two devices
 
-1. Install the same build on two compatible phones and enable Bluetooth.
-2. Set a recognizable name in **Settings → Edit my profile**.
-3. On both phones, open **Nearby → Start mesh** and grant the requested permissions.
-4. Wait for a peer to appear, then open its chat. Optionally compare fingerprints independently.
-5. Type or dictate a short message, review it, and send.
-6. Confirm receipt on the second phone and the delivered status on the sender. Repeat in the other direction.
+1. Install the same build on two compatible Android phones.
+2. On first launch, enter your **Nickname** on the **Create your MeshLink profile** screen and approve the **Join the Emergency Mesh** permissions (Bluetooth, Notifications, Unrestricted Battery, and Display over other apps).
+3. Wait for nearby peers to appear automatically in **Nearby** (or scan each other's QR codes in **Nearby → Pair and verify devices** for instant verification).
+4. Open a 1:1 chat, create a dynamic group, or join a local channel (e.g., `#emergency`).
+5. Type, dictate offline, or drop an offline GPS pin and send—even with Wi-Fi and mobile data turned off.
+6. Confirm delivery, read receipts, and automatic notification clearing when messages are read.
 
 For relay experiments, use a third phone and inspect routing diagnostics. Two phones alone cannot validate a multi-hop path.
 
