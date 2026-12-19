@@ -53,29 +53,41 @@ Tap the microphone in the composer to dictate text, review it, then send it as a
 
 The teal waveform uses recognizer `onRmsChanged` callbacks. Some recognizers do not provide useful RMS callbacks, so visible loudness response is not guaranteed. Recognition error 11 releases the disconnected recognizer and lets the user retry; session ownership checks reject stale callbacks and lifecycle cleanup cancels listening when leaving the screen.
 
-## Screenshots
+## Screenshots & Feature Showcase
+
+### Onboarding, Always-On Emergency Mesh & Bluetooth-Off Alert
+
+| First-Launch Profile Setup | Always-On Relay Onboarding | Bluetooth-Off Emergency Pop-Up |
+| :---: | :---: | :---: |
+| ![Profile Setup](docs/screenshots/01-profile-setup.png) | ![Emergency Mesh Onboarding](docs/screenshots/02-emergency-onboarding.png) | ![Bluetooth-Off Emergency Pop-Up](docs/screenshots/09-bluetooth-off-popup.png) |
+| *Required nickname, status & unique Mesh ID* | *Guided always-on background & overlay setup* | *Unmissable alert if Bluetooth is switched off* |
+
+### Encrypted Messaging, Offline GPS Pins, Read Receipts & Search
+
+| Chats Home | Offline GPS Pin & Read Receipts | Encrypted History Search |
+| :---: | :---: | :---: |
+| ![Chats Home](docs/screenshots/00-chats-home.png) | ![GPS Pin & Read Receipts](docs/screenshots/03-conversation-gps-read.png) | ![Encrypted History Search](docs/screenshots/08-history-search.png) |
+| *Live mesh status, groups & double-check Read* | *<100-byte GPS pin card, Read receipts & mic* | *Full-text search across chats, groups & pins* |
+
+### Local Broadcast Channels & Dynamic Versioned Groups
+
+| Public & Encrypted Channels | Passphrase-Protected Channel | Dynamic Group & Roster Management |
+| :---: | :---: | :---: |
+| ![Local Nearby Channels](docs/screenshots/04-channels.png) | ![Encrypted Channel Broadcast](docs/screenshots/05-channel-chat.png) | ![Dynamic Group Members](docs/screenshots/06b-dynamic-group-members.png) |
+| *Open rooms & AES-256-GCM passphrase rooms* | *Multi-hop broadcasts with hop count & GPS pins* | *Creator-signed versioned Add/Remove members* |
+
+### QR Code Pairing, Group Delivery Tracking & Emergency Settings
+
+| Offline QR Code Pairing | Dynamic Group Chat & Read Counts | Always-On Emergency Settings |
+| :---: | :---: | :---: |
+| ![QR Code Pairing](docs/screenshots/07-qr-pairing.png) | ![Dynamic Group Chat](docs/screenshots/06a-dynamic-group-chat.png) | ![Settings Always-On](docs/screenshots/10-settings-always-on.png) |
+| *Scannable QR card, CameraX scanner & verified peers* | *Roster updates & per-member delivery/read counts* | *Always-on toggle, battery, overlay & pop-up test* |
 
 ### Light Theme
 
-| Chats | Conversation | Nearby |
-| --- | --- | --- |
-| ![Chats (Light)](verification/ui-review/phone/phone-light-chats.png) | ![Conversation (Light)](verification/ui-review/phone/phone-light-conversation.png) | ![Nearby (Light)](verification/ui-review/phone/phone-light-nearby.png) |
-
-| Settings | Network Events |
-| --- | --- |
-| ![Settings (Light)](verification/ui-review/phone/phone-light-settings.png) | ![Network Events (Light)](verification/ui-review/phone/phone-light-events.png) |
-
-### Dark Theme
-
-| Chats | Conversation | Nearby |
-| --- | --- | --- |
-| ![Chats (Dark)](verification/ui-review/phone/phone-dark-chats.png) | ![Conversation (Dark)](verification/ui-review/phone/phone-dark-conversation.png) | ![Nearby (Dark)](verification/ui-review/phone/phone-dark-nearby.png) |
-
-| Settings | Network Events |
-| --- | --- |
-| ![Settings (Dark)](verification/ui-review/phone/phone-dark-settings.png) | ![Network Events (Dark)](verification/ui-review/phone/phone-dark-events.png) |
-
-*Note: These captures showcase the Material 3 Light and Dark UI across core screens. Newly added flows (Profile Setup, QR Pairing Scanner, Local Channels, History Search, GPS Pin Cards, and Bluetooth-Off Emergency Pop-up) follow the same theme system.*
+| Chats (Light) | Nearby (Light) | Settings (Light) |
+| :---: | :---: | :---: |
+| ![Chats (Light)](verification/ui-review/phone/phone-light-chats.png) | ![Nearby (Light)](verification/ui-review/phone/phone-light-nearby.png) | ![Settings (Light)](verification/ui-review/phone/phone-light-settings.png) |
 
 ## Requirements
 
