@@ -4,7 +4,13 @@ MeshLink is an Android Kotlin application for private messaging between nearby d
 
 ## Features
 
-- **Offline one-to-one and group chats:** Send encrypted text over direct BLE links or multi-hop routes. Messages show delivery status based on acknowledgments from their destination.
+- **Offline one-to-one and dynamic group chats:** Send encrypted text over direct BLE links or multi-hop routes. Creators can dynamically add or remove group members (up to 8 members) using creator-signed versioned roster updates.
+- **Public and passphrase-protected local channels:** Join open broadcast rooms (such as `#general`, `#campus`, `#trail-team`, `#emergency`) or AES-256-GCM passphrase-protected rooms with opaque topic hashes to coordinate nearby without pairwise setup.
+- **QR code pairing and verification:** Display a compact scannable QR code for your public pairing card and scan a peer's QR code offline (CameraX + ZXing) for instant in-person verification.
+- **Offline GPS coordinate / pin sharing:** Share compact (<100-byte) GPS pins with optional labels via Android's offline `LocationManager` or manual coordinates in 1:1 chats, groups, and channels, rendered as interactive cards with copy and offline map launch actions.
+- **Encrypted read receipts and smart notifications:** End-to-end encrypted read confirmations with double-check indicators (with a Settings privacy toggle), foreground notification suppression while actively reading in-app, and automatic notification clearing when messages are read.
+- **Full-text encrypted history search:** Search decrypted local chat history across contacts, groups, channels, and GPS pin labels with scope and date-range filters.
+- **First-launch profile setup and always-on emergency relay mode:** Guided first-install profile creation (nickname + unique Mesh ID) and always-on background relay permission onboarding, sticky background service, automatic BLE recovery across Wi-Fi/radio changes, and a system-wide floating pop-up alert if Bluetooth is switched off.
 - **End-to-end and link security:** Encrypt message contents between participants, authenticate neighboring connections, and let users compare identity fingerprints.
 - **Nearby discovery and mesh diagnostics:** Discover peers, inspect routes and network activity, and keep mesh networking active with a foreground service.
 - **Participant profiles:** Edit your own profile and open a contact's profile from the conversation header to view their available details and identity fingerprint.

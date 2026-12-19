@@ -23,8 +23,12 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
@@ -186,6 +190,54 @@ class AndroidBleGattTransport(
         if (node.nodeId == localNode?.nodeId) localNode = node
     }
     private var watchdog: kotlinx.coroutines.Job? = null
+    private var radioRecoveryJob: kotlinx.coroutines.Job? = null
+    private var radioReceiverRegistered = false
+    private var advertiseFailures = 0
+    private var scanFailures = 0
+    @Volatile private var lastDiscoveryRefreshMs = 0L
+    @Volatile var onRadioStateChanged: (() -> Unit)? = null
+
+    private val radioStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            if (!_isRunning.value) return
+            val relevant = when (intent.action) {
+                WifiManager.WIFI_STATE_CHANGED_ACTION -> {
+                    val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
+                    state == WifiManager.WIFI_STATE_DISABLED || state == WifiManager.WIFI_STATE_ENABLED
+                }
+                Intent.ACTION_AIRPLANE_MODE_CHANGED -> true
+                else -> false
+            }
+            if (!relevant) return
+            emitLog("BLE-RADIO", "Radio state changed (${intent.action}); scheduling BLE discovery refresh & link probe", LogLevel.INFO)
+            scheduleRadioRecovery()
+        }
+    }
+
+    private fun scheduleRadioRecovery() {
+        radioRecoveryJob?.cancel()
+        radioRecoveryJob = transportScope.launch {
+            delay(1_200)
+            if (!_isRunning.value || bluetoothAdapter?.isEnabled != true) return@launch
+            refreshRadioDiscovery()
+            onRadioStateChanged?.invoke()
+        }
+    }
+
+    /** Refreshes BLE scan/advertise and clears transient retry backoffs without tearing down healthy GATT sessions. */
+    @SuppressLint("MissingPermission")
+    fun refreshRadioDiscovery() {
+        if (!_isRunning.value || !hasRequiredPermissions() || bluetoothAdapter?.isEnabled != true) return
+        lastDiscoveryRefreshMs = android.os.SystemClock.elapsedRealtime()
+        connectionPolicy.clearRetries()
+        runCatching {
+            stopScanning()
+            startScanning()
+        }
+        if (!isAdvertising) {
+            runCatching { localNode?.let { startAdvertising(it) } }
+        }
+    }
 
     // Peripheral (GATT Server) components
     private var gattServer: BluetoothGattServer? = null
@@ -288,6 +340,19 @@ class AndroidBleGattTransport(
         }
 
         _isRunning.value = true
+        advertiseFailures = 0
+        scanFailures = 0
+        lastDiscoveryRefreshMs = android.os.SystemClock.elapsedRealtime()
+        if (!radioReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+                addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            }
+            runCatching {
+                ContextCompat.registerReceiver(context, radioStateReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+                radioReceiverRegistered = true
+            }
+        }
         try { startGattServer(); startScanning() } catch (e: Exception) {
             emitEvent(TransportEvent.ErrorOccurred("BLE startup failed: ${e.message}")); stop(); return
         }
@@ -297,6 +362,12 @@ class AndroidBleGattTransport(
                 if (!hasRequiredPermissions() || bluetoothAdapter?.isEnabled != true) {
                     emitEvent(TransportEvent.ErrorOccurred("Bluetooth disabled or permission revoked; restart networking after enabling"))
                     stop(); break
+                }
+                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                if (!isScanning) runCatching { startScanning() }
+                if (!isAdvertising) runCatching { localNode?.let { startAdvertising(it) } }
+                if (peerSessions.isEmpty() && nowElapsed - lastDiscoveryRefreshMs >= 20_000) {
+                    refreshRadioDiscovery()
                 }
                 connectionPolicy.stale().filter { !peerSessions.containsKey(it) }.forEach { emitEvent(TransportEvent.NodeLost(it)) }
                 peerSessions.values.forEach { session ->
@@ -326,6 +397,12 @@ class AndroidBleGattTransport(
         _isRunning.value = false
         watchdog?.cancel()
         watchdog = null
+        radioRecoveryJob?.cancel()
+        radioRecoveryJob = null
+        if (radioReceiverRegistered) {
+            runCatching { context.unregisterReceiver(radioStateReceiver) }
+            radioReceiverRegistered = false
+        }
         connectionPolicy.reset()
         recentDevices.clear()
 
@@ -573,6 +650,7 @@ class AndroidBleGattTransport(
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             isAdvertising = true
+            advertiseFailures = 0
             emitLog(
                 tag = "BLE-ADVERTISE",
                 message = "BLE advertising started successfully for Service [$SERVICE_UUID]",
@@ -582,13 +660,22 @@ class AndroidBleGattTransport(
 
         override fun onStartFailure(errorCode: Int) {
             isAdvertising = false
-            emitEvent(TransportEvent.ErrorOccurred("BLE advertising failed: $errorCode"))
-            stop()
             emitLog(
                 tag = "BLE-ADVERTISE",
                 message = "BLE advertising failed with error code $errorCode",
                 level = LogLevel.ERROR
             )
+            if (_isRunning.value && bluetoothAdapter?.isEnabled == true && ++advertiseFailures <= 3) {
+                transportScope.launch {
+                    delay(2_000L * advertiseFailures)
+                    if (_isRunning.value && !isAdvertising && bluetoothAdapter?.isEnabled == true) {
+                        runCatching { localNode?.let { startAdvertising(it) } }
+                    }
+                }
+            } else {
+                emitEvent(TransportEvent.ErrorOccurred("BLE advertising failed: $errorCode"))
+                stop()
+            }
         }
     }
 
@@ -663,9 +750,18 @@ class AndroidBleGattTransport(
 
         override fun onScanFailed(errorCode: Int) {
             isScanning = false
-            emitEvent(TransportEvent.ErrorOccurred("BLE scanning failed: $errorCode"))
-            stop()
             emitLog(tag = "BLE-SCAN", message = "Scan failed with error code $errorCode", level = LogLevel.ERROR)
+            if (_isRunning.value && bluetoothAdapter?.isEnabled == true && ++scanFailures <= 3) {
+                transportScope.launch {
+                    delay(2_000L * scanFailures)
+                    if (_isRunning.value && !isScanning && bluetoothAdapter?.isEnabled == true) {
+                        runCatching { startScanning() }
+                    }
+                }
+            } else {
+                emitEvent(TransportEvent.ErrorOccurred("BLE scanning failed: $errorCode"))
+                stop()
+            }
         }
     }
 
@@ -680,6 +776,22 @@ class AndroidBleGattTransport(
         if ((if (groupMessage) identity.linkCard(id) else identity.participant(id)) == null || nodeToEndpointMap[id]?.let { isReadyPeer(id, it) } == true) return
         val address = connectionPolicy.advertisedAddress(hex(token(id))) ?: fallbackAddress ?: return
         startConnection(Node(id, name, status = NodeStatus.DISCONNECTED, endpointId = address), manual = true)
+    }
+
+    /**
+     * Proactively breaks asymmetric reconnect deadlocks when an outgoing message is waiting in AODV:
+     * clears transient backoff, dials the destination if known, and refreshes BLE discovery if isolated.
+     */
+    fun nudgeReconnectForPending(id: String, name: String, fallbackAddress: String?, groupMessage: Boolean = false) {
+        if (!_isRunning.value || bluetoothAdapter?.isEnabled != true) return
+        if (nodeToEndpointMap[id]?.let { isReadyPeer(id, it) } == true) return
+        connectionPolicy.clearRetries()
+        val address = connectionPolicy.advertisedAddress(hex(token(id))) ?: fallbackAddress
+        if (address != null) {
+            connectForMessage(id, name, address, groupMessage)
+        } else if (peerSessions.isEmpty()) {
+            refreshRadioDiscovery()
+        }
     }
 
     @Synchronized fun disconnectManually(nodeId: String) {

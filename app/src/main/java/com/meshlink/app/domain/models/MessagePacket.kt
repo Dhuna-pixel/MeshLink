@@ -36,7 +36,8 @@ data class MessagePacket(
     val senderProfile: String? = null,
     val voice: com.meshlink.app.security.VoicePayloadMetadata? = null,
     val voiceAudio: String? = null,
-    val group: com.meshlink.app.security.GroupContext? = null
+    val group: com.meshlink.app.security.GroupContext? = null,
+    val channel: com.meshlink.app.security.ChannelEnvelope? = null
 ) {
     /**
      * Creates an updated clone of this packet when a link traversal into [receivingNodeId] occurs.

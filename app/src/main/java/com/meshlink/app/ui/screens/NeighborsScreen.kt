@@ -35,6 +35,13 @@ fun NeighborsScreen(state: MeshUiState, chat: (String) -> Unit, connect: (Node) 
                     Text(if (state.isNetworkingActive) "Nearby devices appear below. Verify a device before sharing sensitive messages."
                         else "Start the mesh on nearby devices to communicate without internet.", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.preferences.alwaysOnMesh) {
+                        Text(
+                            "Always-on emergency mesh enabled · Auto-resumes when Bluetooth is on",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                 }
             }
         }

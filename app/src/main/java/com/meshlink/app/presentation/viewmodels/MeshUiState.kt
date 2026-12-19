@@ -10,7 +10,7 @@ import com.meshlink.app.domain.models.Node
  * Screen navigation destinations in the bottom navigation bar.
  */
 enum class MeshScreenTab {
-    CHATS, CONVERSATION, COMPOSE, CREATE_GROUP, GROUP, NEARBY, SETTINGS, DIAGNOSTICS, EVENTS, PHYSICAL, PAIRING
+    CHATS, CHANNELS, CHANNEL, SEARCH, CONVERSATION, COMPOSE, CREATE_GROUP, GROUP, NEARBY, SETTINGS, DIAGNOSTICS, EVENTS, PHYSICAL, PAIRING
 }
 
 /**
@@ -40,6 +40,11 @@ data class MeshUiState(
     val isEditingIdentityDialogShown: Boolean = false,
     val preferences: com.meshlink.app.data.preferences.AppPreferences = com.meshlink.app.data.preferences.AppPreferences(),
     val notificationSystemStatus: String = "Checking notification settings",
+    val batteryUnrestricted: Boolean = false,
+    val relayReadiness: com.meshlink.app.domain.network.RelayReadiness = com.meshlink.app.domain.network.RelayReadiness(),
+    val showProfileSetup: Boolean = false,
+    val showEmergencyOnboarding: Boolean = false,
+    val showBluetoothOffWarning: Boolean = false,
     val notificationTapMessage: String = "",
     val startupBusy: Boolean = false,
     val startupMessage: String = "",
@@ -49,9 +54,20 @@ data class MeshUiState(
     val groups: List<com.meshlink.app.security.GroupChat> = emptyList(),
     val hiddenGroups: Set<String> = emptySet(),
     val leftGroups: Set<String> = emptySet(),
+    val removedGroups: Set<String> = emptySet(),
     val groupExits: Map<String, Map<String, com.meshlink.app.security.GroupExit>> = emptyMap(),
     val groupId: String = "",
     val groupName: String = "",
+    val channels: List<com.meshlink.app.security.ChannelSubscription> = emptyList(),
+    val channelName: String = "",
+    val searchQuery: String = "",
+    val searchScope: com.meshlink.app.domain.search.SearchScope = com.meshlink.app.domain.search.SearchScope.ALL,
+    val searchContactId: String? = null,
+    val searchGroupId: String? = null,
+    val searchChannelName: String? = null,
+    val searchDatePreset: com.meshlink.app.domain.search.SearchDatePreset = com.meshlink.app.domain.search.SearchDatePreset.ANY,
+    val searchResults: List<com.meshlink.app.domain.search.HistorySearchResult> = emptyList(),
+    val searchBusy: Boolean = false,
     val peerId: String = "",
     val unread: Set<Pair<String, String>> = emptySet(),
     val loadingHistory: Boolean = true

@@ -35,6 +35,8 @@ class MeshViewModel(
         viewModelScope.launch { repository.groupExits.collect { exits -> _uiState.update { it.copy(groupExits = exits) } } }
         viewModelScope.launch { repository.hiddenGroups.collect { hidden -> _uiState.update { it.copy(hiddenGroups = hidden) } } }
         viewModelScope.launch { repository.leftGroups.collect { groups -> _uiState.update { it.copy(leftGroups = groups) } } }
+        viewModelScope.launch { repository.removedGroups.collect { groups -> _uiState.update { it.copy(removedGroups = groups) } } }
+        viewModelScope.launch { repository.channels.collect { channels -> _uiState.update { it.copy(channels = channels) } } }
         viewModelScope.launch { repository.bleTransport.rejectedEndpoints.collect { rejected -> _uiState.update { it.copy(rejectedEndpoints = rejected) } } }
         viewModelScope.launch { repository.appPreferences.state.collect { prefs -> _uiState.update { it.copy(preferences = prefs) } } }
 
@@ -43,6 +45,7 @@ class MeshViewModel(
             while (true) {
                 refreshDestinations()
                 refreshNotificationStatus()
+                refreshBatteryStatus()
                 delay(1000)
             }
         }
@@ -93,6 +96,35 @@ class MeshViewModel(
     // UI NAVIGATION & INTERACTION
     // =========================================================================
     fun setTheme(mode: com.meshlink.app.data.preferences.ThemeMode) = repository.appPreferences.setTheme(mode)
+    fun setReadReceipts(enabled: Boolean) = repository.appPreferences.setReadReceipts(enabled)
+    fun setAlwaysOnMesh(enabled: Boolean) {
+        repository.setAlwaysOnMesh(enabled)
+        refreshBatteryStatus()
+    }
+    fun isExplicitlyStopped(): Boolean = repository.isExplicitlyStopped()
+    fun refreshBatteryStatus() { _uiState.update { it.copy(batteryUnrestricted = repository.isBatteryUnrestricted()) } }
+    fun updateRelayReadiness(readiness: com.meshlink.app.domain.network.RelayReadiness) {
+        _uiState.update { it.copy(relayReadiness = readiness, batteryUnrestricted = readiness.batteryUnrestricted) }
+    }
+    fun setShowProfileSetup(show: Boolean) {
+        _uiState.update { it.copy(showProfileSetup = show) }
+    }
+    fun completeProfileSetup(nickname: String, about: String) {
+        val currentId = _uiState.value.currentNode.nodeId
+        repository.updateNodeIdentity(currentId, nickname, about)
+        repository.appPreferences.markProfileCreated()
+        _uiState.update { it.copy(showProfileSetup = false) }
+    }
+    fun setShowEmergencyOnboarding(show: Boolean) {
+        _uiState.update { it.copy(showEmergencyOnboarding = show) }
+    }
+    fun completeEmergencyOnboarding() {
+        repository.appPreferences.markOnboardingCompleted()
+        _uiState.update { it.copy(showEmergencyOnboarding = false) }
+    }
+    fun setShowBluetoothOffWarning(show: Boolean) {
+        _uiState.update { it.copy(showBluetoothOffWarning = show) }
+    }
     fun setNotifications(enabled: Boolean) {
         repository.appPreferences.setNotifications(enabled)
         if (!enabled) repository.messageNotifier.cancelAll()
@@ -105,18 +137,40 @@ class MeshViewModel(
     fun markNotificationPermissionAsked() = repository.appPreferences.markPermissionAsked()
     fun openNotification(target: com.meshlink.app.domain.notifications.NotificationTarget) {
         if (repository.hasReceivedMessage(target)) {
+            val channelName = repository.notificationChannelName(target)
             val groupId = repository.notificationGroupId(target)
-            if (groupId != null) openGroup(groupId) else openChat(target.senderId)
+            when {
+                channelName != null -> openChannel(channelName)
+                groupId != null -> openGroup(groupId)
+                else -> openChat(target.senderId)
+            }
         }
         else _uiState.update { it.copy(selectedTab = MeshScreenTab.CHATS, notificationTapMessage = "This message is no longer in local history.") }
     }
 
+    fun setAppForeground(foreground: Boolean) {
+        repository.setAppForeground(foreground)
+        if (foreground) clearActiveScreenNotifications()
+    }
+
+    private fun clearActiveScreenNotifications() {
+        val state = _uiState.value
+        when (state.selectedTab) {
+            MeshScreenTab.CONVERSATION -> repository.clearNotificationsForChat(state.peerId)
+            MeshScreenTab.GROUP -> repository.clearNotificationsForGroup(state.groupId)
+            MeshScreenTab.CHANNEL -> repository.clearNotificationsForChannel(state.channelName)
+            else -> Unit
+        }
+    }
+
     fun openChat(peerId: String) {
+        repository.clearNotificationsForChat(peerId)
         _uiState.update { it.copy(selectedTab = MeshScreenTab.CONVERSATION, peerId = peerId, composeError = "",
             messageInputText = if (it.peerId == peerId) it.messageInputText else "", notificationTapMessage = "") }
     }
 
     fun openGroup(id: String) {
+        repository.clearNotificationsForGroup(id)
         _uiState.update { it.copy(selectedTab = MeshScreenTab.GROUP, groupId = id, messageInputText = "", composeError = "") }
     }
     fun updateGroupName(name: String) { _uiState.update { it.copy(groupName = name.take(64), composeError = "") } }
@@ -136,13 +190,130 @@ class MeshViewModel(
         _uiState.update { it.copy(composeError = if (saved) "Invitation sent to the outgoing queue. Delivery requires a mesh connection." else "This member cannot be added back, or the invitation could not be saved.") }
     }
 
+    fun addGroupMember(memberId: String) {
+        val added = repository.addGroupMember(_uiState.value.groupId, memberId)
+        _uiState.update { it.copy(composeError = if (added) "" else "Could not add this member. Make sure they are unblocked with a signed profile.") }
+    }
+
+    fun removeGroupMember(memberId: String) {
+        val removed = repository.removeGroupMember(_uiState.value.groupId, memberId)
+        _uiState.update { it.copy(composeError = if (removed) "" else "Could not remove this member from the group.") }
+    }
+
+    fun openChannel(name: String) {
+        repository.clearNotificationsForChannel(name)
+        _uiState.update {
+            it.copy(
+                selectedTab = MeshScreenTab.CHANNEL,
+                channelName = name,
+                messageInputText = if (it.channelName == name) it.messageInputText else "",
+                composeError = "",
+                notificationTapMessage = ""
+            )
+        }
+    }
+
+    fun joinChannel(name: String, passphrase: String) {
+        runCatching { repository.joinChannel(name, passphrase) }
+            .onFailure { err -> _uiState.update { it.copy(composeError = err.message ?: "Could not join channel") } }
+    }
+
+    fun leaveCurrentChannel() {
+        val name = _uiState.value.channelName
+        if (name.isNotBlank()) repository.leaveChannel(name)
+        _uiState.update { it.copy(selectedTab = MeshScreenTab.CHANNELS, channelName = "", messageInputText = "") }
+    }
+
+    private var searchJob: kotlinx.coroutines.Job? = null
+    private fun runSearch() {
+        searchJob?.cancel()
+        val state = _uiState.value
+        val query = com.meshlink.app.domain.search.HistorySearchQuery(
+            query = state.searchQuery,
+            scope = state.searchScope,
+            contactId = state.searchContactId,
+            groupId = state.searchGroupId,
+            channelName = state.searchChannelName,
+            fromTimestamp = state.searchDatePreset.startTimestamp()
+        )
+        _uiState.update { it.copy(searchBusy = true) }
+        searchJob = viewModelScope.launch {
+            val results = repository.searchHistory(query)
+            _uiState.update { it.copy(searchResults = results, searchBusy = false) }
+        }
+    }
+
+    fun openSearch() {
+        _uiState.update { it.copy(selectedTab = MeshScreenTab.SEARCH, composeError = "") }
+        runSearch()
+    }
+
+    fun updateSearchQuery(text: String) {
+        _uiState.update { it.copy(searchQuery = text.take(120)) }
+        runSearch()
+    }
+
+    fun updateSearchScope(scope: com.meshlink.app.domain.search.SearchScope) {
+        _uiState.update {
+            it.copy(
+                searchScope = scope,
+                searchContactId = if (scope == com.meshlink.app.domain.search.SearchScope.DIRECT) it.searchContactId else null,
+                searchGroupId = if (scope == com.meshlink.app.domain.search.SearchScope.GROUP) it.searchGroupId else null,
+                searchChannelName = if (scope == com.meshlink.app.domain.search.SearchScope.CHANNEL) it.searchChannelName else null
+            )
+        }
+        runSearch()
+    }
+
+    fun updateSearchContact(contactId: String?) {
+        _uiState.update { it.copy(searchContactId = contactId) }
+        runSearch()
+    }
+
+    fun updateSearchGroup(groupId: String?) {
+        _uiState.update { it.copy(searchGroupId = groupId) }
+        runSearch()
+    }
+
+    fun updateSearchChannel(channelName: String?) {
+        _uiState.update { it.copy(searchChannelName = channelName) }
+        runSearch()
+    }
+
+    fun updateSearchDatePreset(preset: com.meshlink.app.domain.search.SearchDatePreset) {
+        _uiState.update { it.copy(searchDatePreset = preset) }
+        runSearch()
+    }
+
+    fun openSearchResult(result: com.meshlink.app.domain.search.HistorySearchResult) {
+        when (result.targetType) {
+            com.meshlink.app.domain.search.SearchScope.DIRECT -> openChat(result.targetId)
+            com.meshlink.app.domain.search.SearchScope.GROUP -> openGroup(result.targetId)
+            com.meshlink.app.domain.search.SearchScope.CHANNEL -> {
+                if (_uiState.value.channels.none { it.name.equals(result.targetId, ignoreCase = true) }) {
+                    joinChannel(result.targetId, "")
+                }
+                openChannel(result.targetId)
+            }
+            com.meshlink.app.domain.search.SearchScope.ALL -> selectTab(MeshScreenTab.CHATS)
+        }
+    }
+
+    fun deleteMessageForMe(packet: MessagePacket) {
+        val deleted = repository.deleteMessageForMe(packet)
+        _uiState.update { it.copy(composeError = if (deleted) "" else "Could not delete this message. Try again.") }
+    }
+
     fun deleteCurrentChat() {
         val state = _uiState.value
-        val deleted = if (state.selectedTab == MeshScreenTab.GROUP) repository.deleteGroup(state.groupId)
-            else repository.deleteConversation(state.peerId)
+        val deleted = when (state.selectedTab) {
+            MeshScreenTab.GROUP -> repository.deleteGroup(state.groupId)
+            MeshScreenTab.CHANNEL -> repository.deleteChannelHistory(state.channelName)
+            else -> repository.deleteConversation(state.peerId)
+        }
         if (deleted) {
-            selectTab(MeshScreenTab.CHATS)
-            _uiState.update { it.copy(messageInputText = "", peerId = "", groupId = "") }
+            selectTab(if (state.selectedTab == MeshScreenTab.CHANNEL) MeshScreenTab.CHANNELS else MeshScreenTab.CHATS)
+            _uiState.update { it.copy(messageInputText = "", peerId = "", groupId = "", channelName = "") }
         } else _uiState.update { it.copy(composeError = "Could not delete the saved conversation. Try again.") }
     }
 
@@ -161,6 +332,7 @@ class MeshViewModel(
 
     fun updateNodeIdentity(nodeId: String, nodeName: String, about: String) {
         repository.updateNodeIdentity(nodeId, nodeName, about)
+        repository.appPreferences.markProfileCreated()
         showIdentityDialog(false)
     }
 
@@ -232,9 +404,56 @@ class MeshViewModel(
         repository.clearLogs()
     }
 
+    fun sendLocationPin(pinPayload: String) {
+        val pin = com.meshlink.app.domain.models.LocationPin.parse(pinPayload) ?: return
+        val encoded = pin.encode()
+        val state = _uiState.value
+        if (!state.isNetworkingActive) return
+        when (state.selectedTab) {
+            MeshScreenTab.GROUP -> {
+                val saved = repository.sendGroup(state.groupId, encoded)
+                if (!saved) _uiState.update { it.copy(composeError = "Could not send GPS pin to group.") }
+            }
+            MeshScreenTab.CHANNEL -> {
+                val sent = repository.sendChannelMessage(state.channelName, encoded)
+                if (sent == null) _uiState.update { it.copy(composeError = "Could not broadcast GPS pin to ${state.channelName}.") }
+            }
+            else -> {
+                val destinations = com.meshlink.app.domain.network.Destinations.retainedSelections(
+                    if (state.selectedTab == MeshScreenTab.CONVERSATION) setOf(state.peerId) else state.selectedDestinationNodeIds,
+                    state.destinations
+                )
+                if (destinations.isEmpty()) return
+                val unsaved = destinations.filter { destinationId ->
+                    val destination = state.destinations.first { it.id == destinationId }
+                    repository.sendMessage(destinationId = destinationId, destinationName = destination.name, payload = encoded) == null
+                }
+                if (unsaved.isNotEmpty()) {
+                    _uiState.update { it.copy(composeError = "Could not save GPS pin for ${unsaved.size} recipient(s).") }
+                } else {
+                    _uiState.update { it.copy(composeError = "") }
+                    if (state.selectedTab == MeshScreenTab.COMPOSE) {
+                        if (destinations.size == 1) openChat(destinations.first()) else selectTab(MeshScreenTab.CHATS)
+                    }
+                }
+            }
+        }
+    }
+
     fun sendMessage() {
         val state = _uiState.value
         val text = state.messageInputText.trim()
+        if (state.selectedTab == MeshScreenTab.CHANNEL) {
+            if (text.isBlank() || !state.isNetworkingActive) return
+            val sent = repository.sendChannelMessage(state.channelName, text)
+            _uiState.update {
+                it.copy(
+                    messageInputText = if (sent != null) "" else it.messageInputText,
+                    composeError = if (sent != null) "" else "Could not broadcast to ${state.channelName}."
+                )
+            }
+            return
+        }
         if (state.selectedTab == MeshScreenTab.GROUP) {
             if (text.isBlank() || !state.isNetworkingActive) return
             val saved = repository.sendGroup(state.groupId, text)

@@ -9,7 +9,7 @@ import com.meshlink.app.utils.JsonSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.db") : SQLiteOpenHelper(context,databaseName,null,4) {
+class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.db") : SQLiteOpenHelper(context,databaseName,null,5) {
     private val vault = Vault(context, "mesh_history_v1")
     private fun createVoice(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE voice_receipts(owner TEXT NOT NULL,sender TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(owner,sender,id))")
@@ -17,14 +17,41 @@ class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.d
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE history(owner TEXT, sender TEXT, id TEXT, stamp INTEGER, body TEXT NOT NULL, status TEXT, unread INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner,sender,id))")
         createVoice(db)
+        createLocalDeletions(db)
         createVoiceQueue(db)
         db.execSQL("CREATE TABLE replay(sender TEXT, id TEXT, expires INTEGER NOT NULL, PRIMARY KEY(sender,id))")
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 5) createLocalDeletions(db)
         if (old < 4) createVoiceQueue(db)
         if (old < 3) createVoice(db)
         if (old < 2) db.execSQL("ALTER TABLE history ADD COLUMN unread INTEGER NOT NULL DEFAULT 0")
     }
+    // Device-local suppression only. Never serialized into a packet or expired with replay windows.
+    private fun createLocalDeletions(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE local_deletions(owner TEXT NOT NULL,sender TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(owner,sender,id))")
+    }
+    fun isDeleted(owner: String, sender: String, id: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM local_deletions WHERE owner=? AND sender=? AND id=?",
+            arrayOf(owner,sender,id)).use { it.moveToFirst() }
+
+    /** Content and suppression commit atomically. Repeated requests are harmless. */
+    fun deleteForMe(owner: String, packets: List<MessagePacket>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            packets.forEach { packet ->
+                val args = arrayOf(owner,packet.sourceId,packet.messageId)
+                db.execSQL("INSERT OR IGNORE INTO local_deletions(owner,sender,id) VALUES(?,?,?)", args)
+                db.delete("history", "owner=? AND sender=? AND id=?", args)
+                db.delete("voice_receipts", "owner=? AND sender=? AND id=?",
+                    arrayOf(owner,packet.sourceId,"voice/1/" + packet.messageId))
+                if (packet.sourceId == owner) db.delete("voice_queue", "owner=? AND id=?", arrayOf(owner,packet.messageId))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     private fun createVoiceQueue(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE voice_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,owner TEXT NOT NULL,id TEXT NOT NULL,bytes INTEGER NOT NULL,UNIQUE(owner,id))")
     }
@@ -36,6 +63,7 @@ class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.d
         val db = writableDatabase
         db.beginTransaction()
         try {
+            if (isDeleted(owner,packet.sourceId,packet.messageId)) { db.setTransactionSuccessful(); return }
             if (queuedVoiceIds(owner).contains(packet.messageId)) { db.setTransactionSuccessful(); return }
             db.rawQuery("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM voice_queue",null).use {
                 check(it.moveToFirst() && it.getInt(0) < maxItems && it.getLong(1) + packet.voice.audioBytes <= maxBytes) {
@@ -78,7 +106,7 @@ class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.d
         val db = writableDatabase
         db.beginTransaction()
         try {
-            if (voiceReceipt(owner,metadata.sourceId,metadata.transferId) != null) {
+            if (isDeleted(owner,metadata.sourceId,metadata.transferId) || voiceReceipt(owner,metadata.sourceId,metadata.transferId) != null) {
                 db.setTransactionSuccessful()
                 return false
             }
@@ -143,13 +171,19 @@ class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.d
     }
     private fun label(owner: String, sender: String, id: String) = Json.encodeToString(listOf(owner,sender,id))
     fun save(owner: String, packet: MessagePacket, status: String?, unread: Boolean = false) {
-        val values = ContentValues().apply {
-            put("owner",owner); put("sender",packet.sourceId); put("id",packet.messageId); put("stamp",packet.timestamp)
-            put("body",vault.encrypt(label(owner,packet.sourceId,packet.messageId), JsonSerializer.packetToJson(packet)))
-            put("status",status); put("unread", unread)
-        }
-        writableDatabase.insertWithOnConflict("history",null,values,SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
-        writableDatabase.execSQL("DELETE FROM history WHERE rowid IN (SELECT rowid FROM history WHERE NOT EXISTS (SELECT 1 FROM voice_queue q WHERE q.owner=history.owner AND q.id=history.id AND history.sender=history.owner) ORDER BY stamp DESC LIMIT -1 OFFSET 500)")
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (isDeleted(owner,packet.sourceId,packet.messageId)) { db.setTransactionSuccessful(); return }
+            val values = ContentValues().apply {
+                put("owner",owner); put("sender",packet.sourceId); put("id",packet.messageId); put("stamp",packet.timestamp)
+                put("body",vault.encrypt(label(owner,packet.sourceId,packet.messageId), JsonSerializer.packetToJson(packet)))
+                put("status",status); put("unread", unread)
+            }
+            writableDatabase.insertWithOnConflict("history",null,values,SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
+            writableDatabase.execSQL("DELETE FROM history WHERE rowid IN (SELECT rowid FROM history WHERE NOT EXISTS (SELECT 1 FROM voice_queue q WHERE q.owner=history.owner AND q.id=history.id AND history.sender=history.owner) ORDER BY stamp DESC LIMIT -1 OFFSET 500)")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
     fun saveBatch(owner: String, packets: List<MessagePacket>) {
         val db = writableDatabase
@@ -171,6 +205,34 @@ class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.d
             }
         }
         return result
+    }
+
+    /**
+     * Full-text search over decrypted local journal records.
+     * Pre-filters by timestamp range in SQLite before decrypting matching rows via [Vault].
+     */
+    fun search(
+        owner: String,
+        query: com.meshlink.app.domain.search.HistorySearchQuery,
+        resolvePeerName: (String) -> String = { it }
+    ): List<com.meshlink.app.domain.search.HistorySearchResult> {
+        val clauses = mutableListOf("owner=?")
+        val args = mutableListOf(owner)
+        query.fromTimestamp?.let { clauses += "stamp>=?"; args += it.toString() }
+        query.toTimestamp?.let { clauses += "stamp<=?"; args += it.toString() }
+        val packets = mutableListOf<MessagePacket>()
+        readableDatabase.rawQuery(
+            "SELECT sender,id,body FROM history WHERE ${clauses.joinToString(" AND ")} ORDER BY stamp DESC",
+            args.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                val packet = runCatching {
+                    JsonSerializer.jsonToPacket(vault.decrypt(label(owner, c.getString(0), c.getString(1)), c.getString(2)))
+                }.getOrNull()
+                if (packet != null) packets += packet
+            }
+        }
+        return com.meshlink.app.domain.search.HistorySearch.filter(owner, packets, query, resolvePeerName)
     }
     fun contains(owner: String, sender: String, id: String): Boolean =
         readableDatabase.rawQuery("SELECT 1 FROM history WHERE owner=? AND sender=? AND id=?", arrayOf(owner,sender,id)).use { it.moveToFirst() }
@@ -198,7 +260,7 @@ class MessageJournal(context: Context, databaseName: String = "mesh_history_v1.d
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val fresh = consume(packet.sourceId, packet.messageId, packet.timestamp) && !contains(owner,packet.sourceId,packet.messageId)
+            val fresh = !isDeleted(owner,packet.sourceId,packet.messageId) && consume(packet.sourceId, packet.messageId, packet.timestamp) && !contains(owner,packet.sourceId,packet.messageId)
             if (fresh) save(owner, packet, "Received", unread = true)
             db.setTransactionSuccessful()
             return fresh

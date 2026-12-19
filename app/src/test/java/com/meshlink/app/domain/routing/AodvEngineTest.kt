@@ -183,4 +183,19 @@ class AodvEngineTest {
             assertEquals("Delivered (destination ACK)",n.statuses["after-$index"])
         }
     }
+
+    @Test fun pendingMessageDeliversImmediatelyWhenNeighborReconnects() {
+        val n = chain(2)
+        n.send("B", id = "first")
+        assertEquals("Delivered (destination ACK)", n.statuses["first"])
+        // Simulate Wi-Fi/radio reset dropping the link right after sending a second message.
+        n.unlink("A", "B")
+        n.send("B", id = "second")
+        assertTrue("B" in n.nodes.getValue("A").pendingDestinations())
+        // Reconnecting neighbor B must immediately trigger delivery without waiting for a retry timer.
+        n.link("A", "B")
+        n.flush()
+        assertEquals("Delivered (destination ACK)", n.statuses["second"])
+        assertTrue(n.nodes.getValue("A").pendingDestinations().isEmpty())
+    }
 }

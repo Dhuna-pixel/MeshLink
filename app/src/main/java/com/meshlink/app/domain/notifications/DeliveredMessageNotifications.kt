@@ -50,22 +50,30 @@ class DeliveredMessageNotifications(
     private val systemAllowed: () -> Boolean,
     private val inbox: ReceivedMessageStore,
     private val senderName: (String) -> String?,
-    private val post: (MessageNotification) -> Unit
+    private val post: (MessageNotification) -> Unit,
+    private val shouldSuppress: (MessagePacket) -> Boolean = { false }
 ) {
     fun onDelivered(packet: MessagePacket) {
         val local = localId()
+        val isChannel = packet.destinationId == com.meshlink.app.security.ChannelCodec.BROADCAST_DESTINATION &&
+            packet.channel != null && packet.channel.channelName.isNotBlank()
         // TTL zero AFTER a valid final hop is deliverable; the engine rejects incoming TTL <= 0.
-        if (packet.destinationId != local || packet.sourceId == local || packet.control != null || packet.ackFor != null ||
+        if ((!isChannel && packet.destinationId != local) || packet.sourceId == local || packet.control != null || packet.ackFor != null ||
             packet.ttl < 0 || packet.hopCount < 1 || packet.routeHistory.lastOrNull() != local || packet.messageId.isBlank()) return
         if (!inbox.remember(local,packet)) return
         val prefs = preferences()
-        if (!prefs.notificationsEnabled || !systemAllowed()) return
+        if (!prefs.notificationsEnabled || !systemAllowed() || shouldSuppress(packet)) return
         val friendly = safeName(senderName(packet.sourceId).orEmpty()).ifBlank { safeName(packet.sourceName) }
         val sender = friendly.ifBlank { "Node ${safeName(packet.sourceId).take(12).ifBlank { "unknown" }}" }
+        val title = when {
+            isChannel -> safeName(packet.channel!!.channelName) + " · " + sender
+            packet.group != null -> safeName(packet.group.chat.name) + " · " + sender
+            else -> sender
+        }
         try {
             post(MessageNotification(NotificationTarget(packet.messageId,packet.sourceId),
-                packet.group?.let { safeName(it.chat.name) + " · " + sender } ?: sender,
-                packet.payload.take(4000),prefs.hideLockScreenPreview))
+                title,
+                com.meshlink.app.domain.models.LocationPin.previewOrText(packet.payload).take(4000),prefs.hideLockScreenPreview))
         } catch (_: Exception) {
             // Notification failure must not prevent message receipt or the destination acknowledgment.
         }

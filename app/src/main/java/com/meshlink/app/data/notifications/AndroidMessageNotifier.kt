@@ -49,8 +49,10 @@ class AndroidMessageNotifier(private val context: Context) {
     }
     fun cancelAll() { manager.activeNotifications.filter { it.tag?.startsWith("meshlink://received/") == true }.forEach { manager.cancel(it.tag,it.id) } }
     fun cancelMessages(targets: Set<NotificationTarget>) {
+        if (targets.isEmpty()) return
         val tags = targets.map { Uri.Builder().scheme("meshlink").authority("received")
             .appendPath(it.senderId).appendPath(it.messageId).build().toString() }.toSet()
+        tags.forEach { manager.cancel(it, 0) }
         manager.activeNotifications.filter { it.tag in tags }.forEach { manager.cancel(it.tag, it.id) }
     }
     fun cancelFrom(sender: String) {

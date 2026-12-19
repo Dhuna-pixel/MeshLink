@@ -55,4 +55,17 @@ class MessageNotificationsTest {
     @Test fun explicitThemesIgnoreSystemAppearance() { assertFalse(ThemeMode.LIGHT.isDark(true)); assertFalse(ThemeMode.LIGHT.isDark(false)); assertTrue(ThemeMode.DARK.isDark(false)); assertTrue(ThemeMode.DARK.isDark(true)) }
     @Test fun permissionDenialAndOtherPreferencesPersistWithTheme() { prefs.markPermissionAsked(); prefs.setNotifications(false); prefs.setPrivatePreview(false); prefs.setTheme(ThemeMode.DARK); val restored=AppPreferencesStore(storage).state.value; assertTrue(restored.notificationPermissionAsked); assertFalse(restored.notificationsEnabled); assertFalse(restored.hideLockScreenPreview) }
     @Test fun corruptPreferenceFallsBackToSystem() { storage.put("theme","unknown"); assertEquals(ThemeMode.SYSTEM,AppPreferencesStore(storage).state.value.theme) }
+    @Test fun foregroundAppSuppressesNotificationsWithoutReplayingWhenBackgrounded() {
+        var inForeground = true
+        val svc = DeliveredMessageNotifications({"B"}, {prefs.state.value}, {allowed}, inbox, {null}, posted::add, shouldSuppress = { inForeground })
+        svc.onDelivered(packet())
+        assertTrue(posted.isEmpty())
+        assertNotNull(inbox.find("B", NotificationTarget("id", "A")))
+        inForeground = false
+        svc.onDelivered(packet())
+        assertTrue(posted.isEmpty())
+        svc.onDelivered(packet().copy(messageId = "id-2"))
+        assertEquals(1, posted.size)
+        assertEquals("id-2", posted.single().target.messageId)
+    }
 }

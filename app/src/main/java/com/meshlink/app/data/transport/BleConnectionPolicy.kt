@@ -45,5 +45,7 @@ class BleConnectionPolicy(val maxConnections: Int = 4, private val now: () -> Lo
         retries[address] = count + 1 to (now() + (2_000L shl count.coerceAtMost(5)))
     }
     @Synchronized fun ready(address: String) { retries.remove(address); sightings.remove(address) }
+    /** Clears transient backoff/retry exhaustion (e.g. after Wi-Fi/radio changes) without unpausing manual disconnects. */
+    @Synchronized fun clearRetries() { retries.clear() }
     @Synchronized fun reset() { paused.clear(); advertisements.clear(); retries.clear(); sightings.clear() }
 }

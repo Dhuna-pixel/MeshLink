@@ -37,7 +37,7 @@ object EndToEnd {
         val plain = p.group?.let {
             require(p.ackFor == null)
             it.verify(p.sourceId, p.destinationId)
-            require(it.chat.member(p.destinationId)?.wrappingKey() == recipient)
+            if (it.kind != "removed") require(it.chat.member(p.destinationId)?.wrappingKey() == recipient)
             Json.encodeToString(GroupBody(it, p.payload)).toByteArray()
         } ?: p.payload.toByteArray()
         require(plain.size <= 16_000)

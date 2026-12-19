@@ -46,6 +46,8 @@ class AodvEngine(
         if (neighbors.isNotEmpty()) announce()
     }
     @Synchronized fun hasSendCapacity() = pending.size < 64
+    @Synchronized fun pendingDestinations(): Set<String> = pending.values.map { it.packet.destinationId }.toSet()
+    @Synchronized fun probeNeighbors() { if (neighbors.isNotEmpty()) announce() }
     @Synchronized fun cancelPending(reason: String) { pending.keys.toList().forEach { status(it, reason) }; pending.clear() }
     @Synchronized fun cancelMessage(messageId: String, reason: String) {
         if (pending.remove(messageId) != null) status(messageId, reason)
@@ -80,7 +82,19 @@ class AodvEngine(
         if (targets.isEmpty()) log("control=${c.kind} packet=${packet.messageId} category=no_neighbor")
         targets.forEach { next -> log("control=${c.kind} packet=${packet.messageId} next=$next accepted=${transmit(next,packet)} pending=${pending.size}") }
     }
-    @Synchronized fun neighborUp(peer: String) { neighbors.add(peer); announce() }
+    @Synchronized fun neighborUp(peer: String) {
+        neighbors.add(peer)
+        announce()
+        if (pending.isNotEmpty()) {
+            pending.values.forEach {
+                if (!it.awaitingTransfer) {
+                    it.retryAt = 0
+                    if (it.attempt >= 2) it.attempt = 1
+                }
+            }
+            tick()
+        }
+    }
     @Synchronized fun neighborDown(peer: String) {
         log("neighbor_down=$peer pending=${pending.size}")
         neighbors.remove(peer)
@@ -102,6 +116,20 @@ class AodvEngine(
     private fun announce() {
         lastAnnouncement = now()
         control(RouteControl("ANNOUNCE", id, name = name, ttl = 8, profile = profile))
+    }
+    @Synchronized fun broadcast(packet: MessagePacket): Int {
+        val dataKey = "ch:${packet.sourceId.length}:${packet.sourceId}${packet.messageId}"
+        remember(seenData, dataKey)
+        if (neighbors.isEmpty()) {
+            log("channel_broadcast=${packet.messageId} category=no_neighbor")
+            return 0
+        }
+        var sent = 0
+        neighbors.forEach { next ->
+            if (transmit(next, packet)) sent++
+        }
+        log("channel_broadcast=${packet.messageId} transmitted=$sent/${neighbors.size}")
+        return sent
     }
     @Synchronized fun send(packet: MessagePacket) {
         if (pending.size >= 64) { status(packet.messageId, "Failed: outgoing queue full"); return }
@@ -191,6 +219,17 @@ class AodvEngine(
         }
         if (packet.ttl <= 0 || packet.ttl > 32 || packet.hopCount !in 0..31 || id in packet.routeHistory) { log("TTL expired or routing loop rejected"); return }
         val arrived = packet.createHopPacket(id)
+        if (packet.destinationId == com.meshlink.app.security.ChannelCodec.BROADCAST_DESTINATION && packet.channel != null) {
+            val dataKey = "ch:${packet.sourceId.length}:${packet.sourceId}${packet.messageId}"
+            if (!remember(seenData, dataKey)) { log("Duplicate channel broadcast rejected"); return }
+            runCatching { delivered(arrived) }
+            if (arrived.ttl > 0) {
+                neighbors.filter { it != from && it !in arrived.routeHistory }.forEach { next ->
+                    if (transmit(next, arrived)) log("Channel broadcast forwarded to $next")
+                }
+            }
+            return
+        }
         if (packet.destinationId == id) {
             if (packet.ackFor != null) {
                 val p = pending[packet.ackFor]

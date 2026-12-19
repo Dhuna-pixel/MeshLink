@@ -59,4 +59,15 @@ class BleConnectionPolicyTest {
         policy.ready("p")
         assertTrue(policy.discovered("p","token"))
     }
+
+    @Test fun clearRetriesResetsTransientBackoffWithoutUnpausingManualDisconnect() {
+        val policy = BleConnectionPolicy(4) { 0L }
+        repeat(5) { policy.attempted("transient") }
+        policy.pause("manual", "manual-token")
+        assertFalse(policy.mayConnect("transient", 0))
+        assertFalse(policy.mayConnect("manual", 0))
+        policy.clearRetries()
+        assertTrue(policy.mayConnect("transient", 0))
+        assertFalse(policy.mayConnect("manual", 0))
+    }
 }

@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -60,26 +63,59 @@ fun EmptyConversation(title: String, description: String, modifier: Modifier = M
 
 @Composable
 fun MessageComposer(value: String, edit: (String) -> Unit, send: () -> Unit, enabled: Boolean,
-    error: Boolean, label: String = "Message") {
+    error: Boolean, label: String = "Message", canSendPin: Boolean = false, onSendPin: ((String) -> Unit)? = null) {
+    var showPinDialog by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(vertical = MeshSpace.small),
         horizontalArrangement = Arrangement.spacedBy(MeshSpace.small), verticalAlignment = Alignment.Bottom) {
+        if (onSendPin != null) {
+            IconButton(
+                onClick = { showPinDialog = true },
+                enabled = canSendPin,
+                modifier = Modifier.heightIn(min = 56.dp)
+            ) {
+                Icon(Icons.Default.LocationOn, contentDescription = "Share offline GPS pin")
+            }
+        }
         OutlinedTextField(value, edit, modifier = Modifier.weight(1f), maxLines = 4,
             shape = MaterialTheme.shapes.large, label = { Text(label) }, isError = error,
             trailingIcon = { OfflineSpeechInput(value, edit) })
         Button(send, enabled = enabled, modifier = Modifier.heightIn(min = 56.dp),
             contentPadding = PaddingValues(horizontal = MeshSpace.medium)) { Text("Send") }
     }
+    if (showPinDialog && onSendPin != null) {
+        LocationPinDialog(
+            onSendPin = { pinPayload -> onSendPin(pinPayload) },
+            onDismiss = { showPinDialog = false }
+        )
+    }
 }
 
 @Composable
 fun DeliveryStatus(label: String) {
+    val isRead = label.startsWith("Read")
+    val isDelivered = label.startsWith("Delivered")
     val color = when {
         label.startsWith("Failed") -> MaterialTheme.colorScheme.error
-        label.startsWith("Delivered") -> MaterialTheme.colorScheme.secondary
+        isRead -> MaterialTheme.colorScheme.primary
+        isDelivered -> MaterialTheme.colorScheme.secondary
         label == "Queued" || label == "Discovering route" -> MeshAmberWarning
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Text(label, Modifier.animateContentSize(), style = MaterialTheme.typography.labelSmall, color = color)
+    Row(
+        modifier = Modifier.animateContentSize(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (isRead || isDelivered) {
+            Icon(
+                imageVector = if (isRead) Icons.Default.DoneAll else Icons.Default.Done,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color)
+    }
 }
 
 @Preview(name = "Dark · phone", widthDp = 360, showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
