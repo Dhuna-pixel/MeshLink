@@ -65,6 +65,8 @@
                 CODE_SIGN_STYLE = Automatic;
                 GENERATE_INFOPLIST_FILE = YES;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone to dictate a message draft.";
+                INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech into a message draft on this device.";
                 INFOPLIST_KEY_CFBundleDisplayName = MeshLink;
                 PRODUCT_BUNDLE_IDENTIFIER = com.example.meshlink.ui;
                 PRODUCT_NAME = "$(TARGET_NAME)";
@@ -79,6 +81,8 @@
                 CODE_SIGN_STYLE = Automatic;
                 GENERATE_INFOPLIST_FILE = YES;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone to dictate a message draft.";
+                INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech into a message draft on this device.";
                 INFOPLIST_KEY_CFBundleDisplayName = MeshLink;
                 PRODUCT_BUNDLE_IDENTIFIER = com.example.meshlink.ui;
                 PRODUCT_NAME = "$(TARGET_NAME)";

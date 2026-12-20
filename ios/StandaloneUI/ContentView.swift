@@ -1,5 +1,7 @@
 import SwiftUI
 import MapKit
+import Speech
+import AVFoundation
 
 struct RootView: View {
     @EnvironmentObject private var store: DemoStore
@@ -145,6 +147,7 @@ struct ConversationView: View {
     @State private var messageToDelete: UUID?
     @State private var showingDeleteConfirmation = false
     @State private var showingLocationComposer = false
+    @State private var showingDictation = false
     @State private var selectedLocation: DemoLocation?
 
     private var conversation: Conversation? {
@@ -214,6 +217,12 @@ struct ConversationView: View {
             }
             HStack {
                 Button {
+                    showingDictation = true
+                } label: {
+                    Image(systemName: "mic").font(.title3)
+                }
+                .accessibilityLabel("Dictate message")
+                Button {
                     showingLocationComposer = true
                 } label: {
                     Image(systemName: "mappin.and.ellipse").font(.title3)
@@ -238,6 +247,13 @@ struct ConversationView: View {
         .sheet(isPresented: $showingLocationComposer) {
             LocationComposerView { location in
                 store.addLocation(location, to: id)
+            }
+        }
+        .sheet(isPresented: $showingDictation) {
+            DictationView { text in
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { return }
+                draft = draft.isEmpty ? clean : draft + " " + clean
             }
         }
         .sheet(item: $selectedLocation) { location in
@@ -279,6 +295,172 @@ struct ConversationView: View {
                     .accessibilityLabel("Group members")
                 }
             }
+        }
+    }
+}
+
+@MainActor
+final class DictationController: ObservableObject {
+    @Published var transcript = ""
+    @Published private(set) var isListening = false
+    @Published private(set) var isStarting = false
+    @Published private(set) var errorMessage: String?
+    private var engine: AVAudioEngine?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var tapInstalled = false
+    private var audioSessionActive = false
+    private var sessionID = UUID()
+
+    func start() {
+        guard !isStarting, !isListening else { return }
+        let token = UUID()
+        sessionID = token
+        isStarting = true
+        errorMessage = nil
+        Task { @MainActor in
+            let authorization = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            }
+            guard sessionID == token else { return }
+            guard authorization == .authorized else {
+                fail("Speech recognition permission is required.")
+                return
+            }
+            let microphoneAllowed = await AVAudioApplication.requestRecordPermission()
+            guard sessionID == token else { return }
+            guard microphoneAllowed else {
+                fail("Microphone permission is required.")
+                return
+            }
+            guard let recognizer = SFSpeechRecognizer(locale: .current),
+                  recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
+                fail("On-device dictation is unavailable for this device or language.")
+                return
+            }
+            beginAudio(recognizer: recognizer, token: token)
+        }
+    }
+
+    private func beginAudio(recognizer: SFSpeechRecognizer, token: UUID) {
+        do {
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(.record, mode: .measurement)
+            try audioSession.setActive(true)
+            audioSessionActive = true
+            let engine = AVAudioEngine()
+            self.engine = engine
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                fail("No microphone input is available.")
+                return
+            }
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.requiresOnDeviceRecognition = true
+            request.shouldReportPartialResults = true
+            self.request = request
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                request.append(buffer)
+            }
+            tapInstalled = true
+            engine.prepare()
+            try engine.start()
+            isStarting = false
+            isListening = true
+            task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+                Task { @MainActor in
+                    guard let self, self.sessionID == token else { return }
+                    if let result {
+                        self.transcript = result.bestTranscription.formattedString
+                        if result.isFinal { self.stop() }
+                    }
+                    if error != nil, self.sessionID == token {
+                        self.fail("Dictation stopped. You can review the text or try again.")
+                    }
+                }
+            }
+        } catch {
+            fail("Could not start the microphone. Please try again.")
+        }
+    }
+
+    func stop() {
+        sessionID = UUID()
+        if let engine {
+            if engine.isRunning { engine.stop() }
+            if tapInstalled { engine.inputNode.removeTap(onBus: 0) }
+        }
+        tapInstalled = false
+        request?.endAudio()
+        task?.cancel()
+        task = nil
+        request = nil
+        engine = nil
+        if audioSessionActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            audioSessionActive = false
+        }
+        isListening = false
+        isStarting = false
+    }
+
+    private func fail(_ message: String) {
+        stop()
+        errorMessage = message
+    }
+}
+
+struct DictationView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var controller = DictationController()
+    let onUse: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Dictation") {
+                    TextEditor(text: $controller.transcript)
+                        .frame(minHeight: 120)
+                        .disabled(controller.isListening || controller.isStarting)
+                    if controller.isListening {
+                        Button("Stop listening") { controller.stop() }
+                    } else {
+                        Button("Start listening") { controller.start() }
+                            .disabled(controller.isStarting)
+                    }
+                    if controller.isStarting { ProgressView("Requesting permission") }
+                }
+                Section {
+                    Text("Dictation stays on this device when supported. Review the text before adding it to your draft.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let error = controller.errorMessage {
+                        Text(error).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Dictate message")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Use text") {
+                        controller.stop()
+                        onUse(controller.transcript)
+                        dismiss()
+                    }
+                    .disabled(controller.isListening || controller.isStarting ||
+                              controller.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .onDisappear { controller.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { controller.stop() }
         }
     }
 }

@@ -23,6 +23,8 @@ Group member lists are editable locally. Open a group and tap the people icon to
 
 Outgoing messages show a local sent indicator. Long-press one and choose **Simulate read receipt** to display the read indicator. This is a local demonstration; no other device supplies a receipt.
 
+The microphone button opens dictation. Grant microphone and speech permissions, tap **Start listening**, speak, then stop and review the text. **Use text** adds it to the draft for editing before sending. Dictation requires on-device recognition support for the current language and device. There is no cloud fallback.
+
 ## Files
 
 - `MeshLinkApp.swift` starts the app.
