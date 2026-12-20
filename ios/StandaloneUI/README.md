@@ -25,6 +25,8 @@ Outgoing messages show a local sent indicator. Long-press one and choose **Simul
 
 The microphone button opens dictation. Grant microphone and speech permissions, tap **Start listening**, speak, then stop and review the text. **Use text** adds it to the draft for editing before sending. Dictation requires on-device recognition support for the current language and device. There is no cloud fallback.
 
+The waveform in the dictation screen responds to microphone input while listening and resets when listening stops.
+
 Notification preferences are under **Settings → Notification preferences**. Enable notifications and schedule a local test. The test appears after about five seconds, subject to iOS notification settings. The prototype does not receive notifications from other devices.
 
 Long-press a conversation in a list to pin or unpin it, or mark it read or unread. Pinned conversations appear first. Opening a conversation clears its local unread marker.

@@ -341,6 +341,7 @@ final class DictationController: ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var isStarting = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var levels = Array(repeating: 0.0, count: 24)
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -396,8 +397,14 @@ final class DictationController: ObservableObject {
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
             self.request = request
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                 request.append(buffer)
+                let level = Self.audioLevel(buffer)
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == token else { return }
+                    self.levels.removeFirst()
+                    self.levels.append(level)
+                }
             }
             tapInstalled = true
             engine.prepare()
@@ -421,6 +428,23 @@ final class DictationController: ObservableObject {
         }
     }
 
+    nonisolated private static func audioLevel(_ buffer: AVAudioPCMBuffer) -> Double {
+        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        let count = Int(buffer.frameLength)
+        var sum = 0.0
+        var samples = 0
+        for index in stride(from: 0, to: count, by: 16) {
+            let value = Double(channel[index])
+            sum += value * value
+            samples += 1
+        }
+        guard samples > 0 else { return 0 }
+        let rms = sqrt(sum / Double(samples))
+        guard rms.isFinite, rms > 0 else { return 0 }
+        let decibels = 20 * log10(rms)
+        return min(1, max(0, (decibels + 55) / 45))
+    }
+
     func stop() {
         sessionID = UUID()
         if let engine {
@@ -439,6 +463,7 @@ final class DictationController: ObservableObject {
         }
         isListening = false
         isStarting = false
+        levels = Array(repeating: 0, count: 24)
     }
 
     private func fail(_ message: String) {
@@ -457,6 +482,7 @@ struct DictationView: View {
         NavigationStack {
             Form {
                 Section("Dictation") {
+                    AudioWaveformView(levels: controller.levels, isListening: controller.isListening)
                     TextEditor(text: $controller.transcript)
                         .frame(minHeight: 120)
                         .disabled(controller.isListening || controller.isStarting)
@@ -498,6 +524,25 @@ struct DictationView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { controller.stop() }
         }
+    }
+}
+
+struct AudioWaveformView: View {
+    let levels: [Double]
+    let isListening: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
+                Capsule()
+                    .fill(isListening ? Color.teal : Color.gray.opacity(0.35))
+                    .frame(width: 5, height: max(4, CGFloat(level) * 44))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 50)
+        .animation(.linear(duration: 0.06), value: levels)
+        .accessibilityHidden(true)
     }
 }
 
