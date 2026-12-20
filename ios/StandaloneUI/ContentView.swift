@@ -159,28 +159,40 @@ struct ConversationView: View {
                         ForEach(conversation?.messages ?? []) { message in
                             HStack {
                                 if message.outgoing { Spacer(minLength: 44) }
-                                Group {
-                                    if let location = message.location {
-                                        Button {
-                                            selectedLocation = location
-                                        } label: {
-                                            LocationPinCard(location: location)
+                                VStack(alignment: message.outgoing ? .trailing : .leading, spacing: 3) {
+                                    Group {
+                                        if let location = message.location {
+                                            Button {
+                                                selectedLocation = location
+                                            } label: {
+                                                LocationPinCard(location: location)
+                                            }
+                                            .buttonStyle(.plain)
+                                        } else {
+                                            Text(message.text)
+                                                .padding(12)
+                                                .background(message.outgoing ? Color.teal.opacity(0.22) : Color.gray.opacity(0.16))
+                                                .clipShape(RoundedRectangle(cornerRadius: 16))
                                         }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        Text(message.text)
-                                            .padding(12)
-                                            .background(message.outgoing ? Color.teal.opacity(0.22) : Color.gray.opacity(0.16))
-                                            .clipShape(RoundedRectangle(cornerRadius: 16))
                                     }
-                                }
-                                .contextMenu {
+                                    .contextMenu {
+                                        if message.outgoing && message.readStatus != .read {
+                                            Button {
+                                                store.simulateReadReceipt(for: message.id, in: id)
+                                            } label: {
+                                                Label("Simulate read receipt", systemImage: "checkmark")
+                                            }
+                                        }
                                         Button(role: .destructive) {
                                             messageToDelete = message.id
                                             showingDeleteConfirmation = true
                                         } label: {
                                             Label("Delete for me", systemImage: "trash")
                                         }
+                                    }
+                                    if message.outgoing {
+                                        ReadIndicator(isRead: message.readStatus == .read)
+                                    }
                                 }
                                 if !message.outgoing { Spacer(minLength: 44) }
                             }
@@ -257,6 +269,105 @@ struct ConversationView: View {
                     .accessibilityLabel("Open profile for \(conversation.name)")
                 }
             }
+            if conversation?.kind == .group {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        GroupMembersView(groupID: id)
+                    } label: {
+                        Image(systemName: "person.3")
+                    }
+                    .accessibilityLabel("Group members")
+                }
+            }
+        }
+    }
+}
+
+struct ReadIndicator: View {
+    let isRead: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: -7) {
+                Image(systemName: "checkmark")
+                if isRead { Image(systemName: "checkmark") }
+            }
+            .foregroundStyle(isRead ? Color.teal : Color.secondary)
+            Text(isRead ? "Read (demo)" : "Sent locally")
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isRead ? "Read, simulated" : "Sent locally")
+    }
+}
+
+struct GroupMembersView: View {
+    @EnvironmentObject private var store: DemoStore
+    let groupID: UUID
+    @State private var newName = ""
+    @State private var memberToRemove: UUID?
+    @State private var showingRemoveConfirmation = false
+
+    private var members: [GroupMember] {
+        store.conversations.first { $0.id == groupID }?.members ?? []
+    }
+
+    private var cleanName: String {
+        newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var duplicate: Bool {
+        members.contains { $0.name.localizedCaseInsensitiveCompare(cleanName) == .orderedSame }
+    }
+
+    var body: some View {
+        Form {
+            Section("Members (\(members.count))") {
+                if members.isEmpty {
+                    Text("No members added yet").foregroundStyle(.secondary)
+                }
+                ForEach(members) { member in
+                    HStack {
+                        Label(member.name, systemImage: "person.crop.circle")
+                        Spacer()
+                        Button(role: .destructive) {
+                            memberToRemove = member.id
+                            showingRemoveConfirmation = true
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove \(member.name)")
+                    }
+                }
+            }
+            Section("Add member") {
+                TextField("Display name", text: $newName)
+                if duplicate && !cleanName.isEmpty {
+                    Text("This name is already in the group.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Add member") {
+                    store.addMember(cleanName, to: groupID)
+                    newName = ""
+                }
+                .disabled(cleanName.isEmpty || duplicate)
+            }
+        }
+        .navigationTitle("Group Members")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Remove member?", isPresented: $showingRemoveConfirmation) {
+            Button("Remove", role: .destructive) {
+                if let memberToRemove {
+                    store.removeMember(memberToRemove, from: groupID)
+                }
+                memberToRemove = nil
+            }
+            Button("Cancel", role: .cancel) { memberToRemove = nil }
+        } message: {
+            Text("This removes the member from the local group list.")
         }
     }
 }

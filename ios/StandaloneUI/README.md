@@ -19,6 +19,10 @@ To test persistence, add a conversation and message, terminate the app, and reop
 
 Location pins use manually entered coordinates. Tap the pin button in a conversation, enter valid latitude and longitude, and add the pin. Tap the card to open its map. Map tiles may require an internet connection. Pins are saved with local history.
 
+Group member lists are editable locally. Open a group and tap the people icon to view, add, or remove members. Changes are saved with the conversation history.
+
+Outgoing messages show a local sent indicator. Long-press one and choose **Simulate read receipt** to display the read indicator. This is a local demonstration; no other device supplies a receipt.
+
 ## Files
 
 - `MeshLinkApp.swift` starts the app.

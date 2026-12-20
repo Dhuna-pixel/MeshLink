@@ -6,12 +6,18 @@ enum ConversationKind: String, CaseIterable, Codable {
     case channel = "Channels"
 }
 
+enum DemoReadStatus: String, Codable {
+    case sent
+    case read
+}
+
 struct DemoMessage: Identifiable, Codable {
     var id = UUID()
     var text: String
     var outgoing: Bool
     var timestamp: Date = .now
     var location: DemoLocation? = nil
+    var readStatus: DemoReadStatus? = nil
 }
 
 struct DemoLocation: Identifiable, Codable {
@@ -35,12 +41,18 @@ struct MessageSearchResult: Identifiable {
     let timestamp: Date
 }
 
+struct GroupMember: Identifiable, Codable {
+    var id = UUID()
+    var name: String
+}
+
 struct Conversation: Identifiable, Codable {
     var id = UUID()
     var name: String
     var kind: ConversationKind
     var messages: [DemoMessage]
     var profileStatus: String = ""
+    var members: [GroupMember]? = nil
 }
 
 final class DemoStore: ObservableObject {
@@ -62,6 +74,12 @@ final class DemoStore: ObservableObject {
             if FileManager.default.fileExists(atPath: url.path) {
                 let data = try Data(contentsOf: url)
                 conversations = try JSONDecoder().decode([Conversation].self, from: data)
+                var migrated = false
+                for index in conversations.indices where conversations[index].kind == .group && conversations[index].members == nil {
+                    conversations[index].members = conversations[index].name == "Trail Team" ? Self.sampleMembers() : []
+                    migrated = true
+                }
+                if migrated { save() }
             }
         } catch {
             // Keep an unreadable existing file intact until it can be investigated.
@@ -93,33 +111,60 @@ final class DemoStore: ObservableObject {
         ], profileStatus: "See you on campus"),
         Conversation(name: "Trail Team", kind: .group, messages: [
             DemoMessage(text: "Meet at the entrance.", outgoing: false)
-        ]),
+        ], members: sampleMembers()),
         Conversation(name: "Campus", kind: .channel, messages: [
             DemoMessage(text: "Good morning!", outgoing: false)
         ])
     ] }
 
+    private static func sampleMembers() -> [GroupMember] {
+        [GroupMember(name: "Alex"), GroupMember(name: "Sam")]
+    }
+
     func send(_ text: String, to id: UUID) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
-        conversations[index].messages.append(DemoMessage(text: clean, outgoing: true))
+        conversations[index].messages.append(DemoMessage(text: clean, outgoing: true, readStatus: .sent))
     }
 
     func addLocation(_ location: DemoLocation, to id: UUID) {
         guard location.isValid, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         conversations[index].messages.append(
-            DemoMessage(text: location.label, outgoing: true, location: location)
+            DemoMessage(text: location.label, outgoing: true, location: location, readStatus: .sent)
         )
     }
 
     func add(_ name: String, kind: ConversationKind) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        conversations.append(Conversation(name: clean, kind: kind, messages: []))
+        conversations.append(Conversation(name: clean, kind: kind, messages: [],
+                                          members: kind == .group ? [] : nil))
     }
 
     func deleteMessage(_ messageID: UUID, from conversationID: UUID) {
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
         conversations[index].messages.removeAll { $0.id == messageID }
+    }
+
+    func addMember(_ name: String, to groupID: UUID) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let index = conversations.firstIndex(where: { $0.id == groupID && $0.kind == .group }) else { return }
+        var members = conversations[index].members ?? []
+        guard !members.contains(where: { $0.name.localizedCaseInsensitiveCompare(clean) == .orderedSame }) else { return }
+        members.append(GroupMember(name: clean))
+        conversations[index].members = members
+    }
+
+    func removeMember(_ memberID: UUID, from groupID: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == groupID && $0.kind == .group }) else { return }
+        conversations[index].members?.removeAll { $0.id == memberID }
+    }
+
+    func simulateReadReceipt(for messageID: UUID, in conversationID: UUID) {
+        guard let conversationIndex = conversations.firstIndex(where: { $0.id == conversationID }),
+              let messageIndex = conversations[conversationIndex].messages.firstIndex(where: { $0.id == messageID && $0.outgoing })
+        else { return }
+        conversations[conversationIndex].messages[messageIndex].readStatus = .read
     }
 }
