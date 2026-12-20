@@ -176,6 +176,49 @@ struct ConversationView: View {
         }
         .navigationTitle(conversation?.name ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let conversation, conversation.kind == .chat {
+                ToolbarItem(placement: .principal) {
+                    NavigationLink {
+                        ParticipantProfileView(conversation: conversation)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(conversation.name).font(.headline)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                        }
+                    }
+                    .accessibilityLabel("Open profile for \(conversation.name)")
+                }
+            }
+        }
+    }
+}
+
+struct ParticipantProfileView: View {
+    let conversation: Conversation
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 76))
+                        .foregroundStyle(.teal)
+                        .accessibilityHidden(true)
+                    Text(conversation.name)
+                        .font(.title2.bold())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            Section("Details") {
+                LabeledContent("Status", value: conversation.profileStatus.isEmpty
+                    ? "No status set" : conversation.profileStatus)
+            }
+        }
+        .navigationTitle("Profile")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

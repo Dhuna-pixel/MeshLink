@@ -17,16 +17,17 @@ struct Conversation: Identifiable {
     var name: String
     var kind: ConversationKind
     var messages: [DemoMessage]
+    var profileStatus: String = ""
 }
 
 final class DemoStore: ObservableObject {
     @Published var conversations: [Conversation] = [
         Conversation(name: "Alex", kind: .chat, messages: [
             DemoMessage(text: "Hey, are you there?", outgoing: false)
-        ]),
+        ], profileStatus: "Out on the trail"),
         Conversation(name: "Sam", kind: .chat, messages: [
             DemoMessage(text: "See you tomorrow!", outgoing: false)
-        ]),
+        ], profileStatus: "See you on campus"),
         Conversation(name: "Trail Team", kind: .group, messages: [
             DemoMessage(text: "Meet at the entrance.", outgoing: false)
         ]),
