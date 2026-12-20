@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RootView: View {
+    @EnvironmentObject private var store: DemoStore
     @AppStorage("profileName") private var profileName = ""
     @AppStorage("appearance") private var appearance = "System"
 
@@ -24,6 +25,14 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil)
+        .alert("Local history", isPresented: Binding(
+            get: { store.persistenceError != nil },
+            set: { if !$0 { store.dismissPersistenceError() } }
+        )) {
+            Button("OK", role: .cancel) { store.dismissPersistenceError() }
+        } message: {
+            Text(store.persistenceError ?? "")
+        }
     }
 }
 
@@ -203,7 +212,7 @@ struct ConversationView: View {
             }
             Button("Cancel", role: .cancel) { messageToDelete = nil }
         } message: {
-            Text("This removes the message from this prototype session.")
+            Text("This removes the message from local prototype history.")
         }
         .toolbar {
             if let conversation, conversation.kind == .chat {

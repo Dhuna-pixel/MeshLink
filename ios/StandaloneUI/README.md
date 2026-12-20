@@ -13,7 +13,9 @@ The deployment target is iOS 17. The simulator is the easiest first check.
 
 ## Prototype limits
 
-Messages and newly created conversations exist only for the current app session. Profile and appearance settings are stored on the device. The interface uses sample data and has no communication with other devices.
+Messages, conversations, and deletions are saved as a JSON file in the app's local Application Support directory. This demo storage is not designed for sensitive information. Profile and appearance settings are stored on the device. The interface uses sample data and has no communication with other devices.
+
+To test persistence, add a conversation and message, terminate the app, and reopen it. Verify that the message is searchable. Delete it, relaunch again, and verify it remains absent.
 
 ## Files
 

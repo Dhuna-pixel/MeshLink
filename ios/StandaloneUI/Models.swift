@@ -1,13 +1,13 @@
 import SwiftUI
 
-enum ConversationKind: String, CaseIterable {
+enum ConversationKind: String, CaseIterable, Codable {
     case chat = "Chats"
     case group = "Groups"
     case channel = "Channels"
 }
 
-struct DemoMessage: Identifiable {
-    let id = UUID()
+struct DemoMessage: Identifiable, Codable {
+    var id = UUID()
     var text: String
     var outgoing: Bool
     var timestamp: Date = .now
@@ -22,8 +22,8 @@ struct MessageSearchResult: Identifiable {
     let timestamp: Date
 }
 
-struct Conversation: Identifiable {
-    let id = UUID()
+struct Conversation: Identifiable, Codable {
+    var id = UUID()
     var name: String
     var kind: ConversationKind
     var messages: [DemoMessage]
@@ -31,7 +31,47 @@ struct Conversation: Identifiable {
 }
 
 final class DemoStore: ObservableObject {
-    @Published var conversations: [Conversation] = [
+    @Published private(set) var persistenceError: String?
+    @Published var conversations: [Conversation] {
+        didSet { save() }
+    }
+    private var storageURL: URL?
+    private var canSave = true
+
+    init() {
+        conversations = Self.sampleConversations()
+        do {
+            let directory = try FileManager.default.url(for: .applicationSupportDirectory,
+                                                        in: .userDomainMask,
+                                                        appropriateFor: nil, create: true)
+            let url = directory.appendingPathComponent("prototype-conversations.json")
+            storageURL = url
+            if FileManager.default.fileExists(atPath: url.path) {
+                let data = try Data(contentsOf: url)
+                conversations = try JSONDecoder().decode([Conversation].self, from: data)
+            }
+        } catch {
+            // Keep an unreadable existing file intact until it can be investigated.
+            canSave = false
+            persistenceError = "Could not load local conversations. Existing data will be left untouched."
+        }
+    }
+
+    private func save() {
+        guard canSave, let storageURL else { return }
+        do {
+            let data = try JSONEncoder().encode(conversations)
+            try data.write(to: storageURL, options: .atomic)
+        } catch {
+            persistenceError = "Could not save local conversations. Please try again."
+        }
+    }
+
+    func dismissPersistenceError() {
+        persistenceError = nil
+    }
+
+    private static func sampleConversations() -> [Conversation] { [
         Conversation(name: "Alex", kind: .chat, messages: [
             DemoMessage(text: "Hey, are you there?", outgoing: false)
         ], profileStatus: "Out on the trail"),
@@ -44,7 +84,7 @@ final class DemoStore: ObservableObject {
         Conversation(name: "Campus", kind: .channel, messages: [
             DemoMessage(text: "Good morning!", outgoing: false)
         ])
-    ]
+    ] }
 
     func send(_ text: String, to id: UUID) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
