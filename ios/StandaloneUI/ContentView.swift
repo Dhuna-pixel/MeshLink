@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import CoreLocation
 import Speech
 import AVFoundation
 import UIKit
@@ -723,6 +724,7 @@ struct LocationPinCard: View {
 
 struct LocationComposerView: View {
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var locator = CurrentLocationController()
     @State private var label = ""
     @State private var latitude = ""
     @State private var longitude = ""
@@ -741,6 +743,16 @@ struct LocationComposerView: View {
         NavigationStack {
             Form {
                 Section("Pin details") {
+                    Button {
+                        locator.request()
+                    } label: {
+                        Label("Use current location", systemImage: "location")
+                    }
+                    .disabled(locator.isRequesting)
+                    if locator.isRequesting { ProgressView("Finding location") }
+                    if let message = locator.message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
                     TextField("Label (optional)", text: $label)
                     TextField("Latitude", text: $latitude)
                         .keyboardType(.numbersAndPunctuation)
@@ -757,6 +769,11 @@ struct LocationComposerView: View {
             }
             .navigationTitle("Add location pin")
             .navigationBarTitleDisplayMode(.inline)
+            .onReceive(locator.$location.compactMap { $0 }) { fix in
+                latitude = String(format: "%.6f", fix.coordinate.latitude)
+                longitude = String(format: "%.6f", fix.coordinate.longitude)
+            }
+            .onDisappear { locator.cancel() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -771,6 +788,70 @@ struct LocationComposerView: View {
                 }
             }
         }
+    }
+}
+
+@MainActor
+final class CurrentLocationController: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var location: CLLocation?
+    @Published private(set) var isRequesting = false
+    @Published private(set) var message: String?
+    private let manager = CLLocationManager()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+    }
+
+    func request() {
+        guard !isRequesting else { return }
+        location = nil
+        message = nil
+        isRequesting = true
+        handleAuthorization()
+    }
+
+    private func handleAuthorization() {
+        guard isRequesting else { return }
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.requestLocation()
+        case .denied, .restricted:
+            isRequesting = false
+            message = "Location access is unavailable. Enter coordinates manually or change permission in iOS Settings."
+        @unknown default:
+            isRequesting = false
+            message = "Location access is unavailable."
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        handleAuthorization()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard isRequesting else { return }
+        isRequesting = false
+        guard let fix = locations.last(where: { $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) }) else {
+            message = "No usable location was found. Try again or enter coordinates manually."
+            return
+        }
+        location = fix
+        message = "Coordinates filled in. Review them before adding the pin."
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard isRequesting else { return }
+        isRequesting = false
+        message = "Could not determine your location. Try again or enter coordinates manually."
+    }
+
+    func cancel() {
+        isRequesting = false
+        manager.stopUpdatingLocation()
     }
 }
 

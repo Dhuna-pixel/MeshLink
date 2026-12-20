@@ -65,6 +65,7 @@
                 CODE_SIGN_STYLE = Automatic;
                 GENERATE_INFOPLIST_FILE = YES;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Use your location to fill in a pin for review.";
                 INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone to dictate a message draft.";
                 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech into a message draft on this device.";
                 INFOPLIST_KEY_CFBundleDisplayName = MeshLink;
@@ -81,6 +82,7 @@
                 CODE_SIGN_STYLE = Automatic;
                 GENERATE_INFOPLIST_FILE = YES;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Use your location to fill in a pin for review.";
                 INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone to dictate a message draft.";
                 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech into a message draft on this device.";
                 INFOPLIST_KEY_CFBundleDisplayName = MeshLink;
