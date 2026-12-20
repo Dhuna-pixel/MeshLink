@@ -86,7 +86,7 @@ struct ConversationList: View {
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: symbol)
-                            .font(.system(size: 36))
+                            .font(.system(size: kind == .group ? 26 : 36))
                             .foregroundStyle(.teal)
                             .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 4) {
@@ -183,12 +183,19 @@ struct PreferencesView: View {
     @AppStorage("profileName") private var profileName = ""
     @AppStorage("profileStatus") private var status = ""
     @AppStorage("appearance") private var appearance = "System"
+    @State private var editedName = ""
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Profile") {
-                    TextField("Display name", text: $profileName)
+                    TextField("Display name", text: $editedName)
+                    Button("Save display name") {
+                        profileName = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        editedName = profileName
+                    }
+                    .disabled(editedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              editedName.trimmingCharacters(in: .whitespacesAndNewlines) == profileName)
                     TextField("Status", text: $status)
                 }
                 Section("Appearance") {
@@ -203,6 +210,7 @@ struct PreferencesView: View {
                 }
             }
             .navigationTitle("Settings")
+            .onAppear { editedName = profileName }
         }
     }
 }
