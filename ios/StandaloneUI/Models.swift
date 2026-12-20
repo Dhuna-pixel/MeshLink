@@ -11,6 +11,19 @@ struct DemoMessage: Identifiable, Codable {
     var text: String
     var outgoing: Bool
     var timestamp: Date = .now
+    var location: DemoLocation? = nil
+}
+
+struct DemoLocation: Identifiable, Codable {
+    var id = UUID()
+    var label: String
+    var latitude: Double
+    var longitude: Double
+
+    var isValid: Bool {
+        latitude.isFinite && longitude.isFinite &&
+        (-90...90).contains(latitude) && (-180...180).contains(longitude)
+    }
 }
 
 struct MessageSearchResult: Identifiable {
@@ -90,6 +103,13 @@ final class DemoStore: ObservableObject {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         conversations[index].messages.append(DemoMessage(text: clean, outgoing: true))
+    }
+
+    func addLocation(_ location: DemoLocation, to id: UUID) {
+        guard location.isValid, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[index].messages.append(
+            DemoMessage(text: location.label, outgoing: true, location: location)
+        )
     }
 
     func add(_ name: String, kind: ConversationKind) {

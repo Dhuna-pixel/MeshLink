@@ -1,4 +1,5 @@
 import SwiftUI
+import MapKit
 
 struct RootView: View {
     @EnvironmentObject private var store: DemoStore
@@ -143,6 +144,8 @@ struct ConversationView: View {
     @State private var draft = ""
     @State private var messageToDelete: UUID?
     @State private var showingDeleteConfirmation = false
+    @State private var showingLocationComposer = false
+    @State private var selectedLocation: DemoLocation?
 
     private var conversation: Conversation? {
         store.conversations.first { $0.id == id }
@@ -156,18 +159,29 @@ struct ConversationView: View {
                         ForEach(conversation?.messages ?? []) { message in
                             HStack {
                                 if message.outgoing { Spacer(minLength: 44) }
-                                Text(message.text)
-                                    .padding(12)
-                                    .background(message.outgoing ? Color.teal.opacity(0.22) : Color.gray.opacity(0.16))
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                                    .contextMenu {
+                                Group {
+                                    if let location = message.location {
+                                        Button {
+                                            selectedLocation = location
+                                        } label: {
+                                            LocationPinCard(location: location)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Text(message.text)
+                                            .padding(12)
+                                            .background(message.outgoing ? Color.teal.opacity(0.22) : Color.gray.opacity(0.16))
+                                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    }
+                                }
+                                .contextMenu {
                                         Button(role: .destructive) {
                                             messageToDelete = message.id
                                             showingDeleteConfirmation = true
                                         } label: {
                                             Label("Delete for me", systemImage: "trash")
                                         }
-                                    }
+                                }
                                 if !message.outgoing { Spacer(minLength: 44) }
                             }
                             .id(message.id)
@@ -187,6 +201,12 @@ struct ConversationView: View {
                 }
             }
             HStack {
+                Button {
+                    showingLocationComposer = true
+                } label: {
+                    Image(systemName: "mappin.and.ellipse").font(.title3)
+                }
+                .accessibilityLabel("Add location pin")
                 TextField("Message", text: $draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...4)
@@ -203,6 +223,14 @@ struct ConversationView: View {
         }
         .navigationTitle(conversation?.name ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingLocationComposer) {
+            LocationComposerView { location in
+                store.addLocation(location, to: id)
+            }
+        }
+        .sheet(item: $selectedLocation) { location in
+            LocationMapView(location: location)
+        }
         .alert("Delete for me?", isPresented: $showingDeleteConfirmation) {
             Button("Delete", role: .destructive) {
                 if let messageToDelete {
@@ -227,6 +255,115 @@ struct ConversationView: View {
                         }
                     }
                     .accessibilityLabel("Open profile for \(conversation.name)")
+                }
+            }
+        }
+    }
+}
+
+struct LocationPinCard: View {
+    let location: DemoLocation
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "mappin.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.teal)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(location.label).font(.headline)
+                Text("\(location.latitude.formatted()), \(location.longitude.formatted())")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Text("View map").font(.caption)
+            }
+        }
+        .padding(12)
+        .background(Color.teal.opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct LocationComposerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var label = ""
+    @State private var latitude = ""
+    @State private var longitude = ""
+    let onAdd: (DemoLocation) -> Void
+
+    private var location: DemoLocation? {
+        guard let lat = Double(latitude.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let lon = Double(longitude.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pin = DemoLocation(label: cleanLabel.isEmpty ? "Location pin" : cleanLabel,
+                               latitude: lat, longitude: lon)
+        return pin.isValid ? pin : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Pin details") {
+                    TextField("Label (optional)", text: $label)
+                    TextField("Latitude", text: $latitude)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                    TextField("Longitude", text: $longitude)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                }
+                Section {
+                    Text("Enter latitude from −90 to 90 and longitude from −180 to 180.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Add location pin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add pin") {
+                        guard let location else { return }
+                        onAdd(location)
+                        dismiss()
+                    }
+                    .disabled(location == nil)
+                }
+            }
+        }
+    }
+}
+
+struct LocationMapView: View {
+    @Environment(\.dismiss) private var dismiss
+    let location: DemoLocation
+
+    private var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Map(initialPosition: .region(MKCoordinateRegion(
+                    center: coordinate,
+                    span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+                ))) {
+                    Marker(location.label, coordinate: coordinate)
+                }
+                Text(location.label).font(.title2.bold())
+                Text("\(location.latitude.formatted()), \(location.longitude.formatted())")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+            .navigationTitle("Location")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
         }

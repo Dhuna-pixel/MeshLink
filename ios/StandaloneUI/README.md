@@ -17,6 +17,8 @@ Messages, conversations, and deletions are saved as a JSON file in the app's loc
 
 To test persistence, add a conversation and message, terminate the app, and reopen it. Verify that the message is searchable. Delete it, relaunch again, and verify it remains absent.
 
+Location pins use manually entered coordinates. Tap the pin button in a conversation, enter valid latitude and longitude, and add the pin. Tap the card to open its map. Map tiles may require an internet connection. Pins are saved with local history.
+
 ## Files
 
 - `MeshLinkApp.swift` starts the app.
