@@ -53,6 +53,11 @@ struct Conversation: Identifiable, Codable {
     var messages: [DemoMessage]
     var profileStatus: String = ""
     var members: [GroupMember]? = nil
+    var pinned: Bool? = nil
+    var unreadCount: Int? = nil
+
+    var isPinned: Bool { pinned ?? false }
+    var unread: Int { max(0, unreadCount ?? 0) }
 }
 
 final class DemoStore: ObservableObject {
@@ -166,5 +171,17 @@ final class DemoStore: ObservableObject {
               let messageIndex = conversations[conversationIndex].messages.firstIndex(where: { $0.id == messageID && $0.outgoing })
         else { return }
         conversations[conversationIndex].messages[messageIndex].readStatus = .read
+    }
+
+    func setPinned(_ pinned: Bool, for id: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        conversations[index].pinned = pinned
+    }
+
+    func setUnread(_ unread: Bool, for id: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        let count = unread ? max(1, conversations[index].unread) : 0
+        guard conversations[index].unread != count else { return }
+        conversations[index].unreadCount = count
     }
 }

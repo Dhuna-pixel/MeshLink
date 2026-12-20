@@ -84,6 +84,7 @@ struct ConversationList: View {
         store.conversations.filter {
             $0.kind == kind && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
         }
+        .sorted { $0.isPinned && !$1.isPinned }
     }
 
     private var symbol: String {
@@ -106,14 +107,46 @@ struct ConversationList: View {
                             .foregroundStyle(.teal)
                             .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(conversation.name).font(.headline)
+                            HStack(spacing: 5) {
+                                Text(conversation.name).font(.headline)
+                                if conversation.isPinned {
+                                    Image(systemName: "pin.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.teal)
+                                        .accessibilityLabel("Pinned")
+                                }
+                            }
                             Text(conversation.messages.last?.text ?? "No messages yet")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        Spacer()
+                        if conversation.unread > 0 {
+                            Text("\(conversation.unread)")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.teal, in: Capsule())
+                                .accessibilityLabel("\(conversation.unread) unread")
+                        }
                     }
                     .padding(.vertical, 5)
+                }
+                .contextMenu {
+                    Button {
+                        store.setPinned(!conversation.isPinned, for: conversation.id)
+                    } label: {
+                        Label(conversation.isPinned ? "Unpin conversation" : "Pin conversation",
+                              systemImage: conversation.isPinned ? "pin.slash" : "pin")
+                    }
+                    Button {
+                        store.setUnread(conversation.unread == 0, for: conversation.id)
+                    } label: {
+                        Label(conversation.unread == 0 ? "Mark as unread" : "Mark as read",
+                              systemImage: "envelope")
+                    }
                 }
             }
             .overlay {
@@ -246,6 +279,7 @@ struct ConversationView: View {
         }
         .navigationTitle(conversation?.name ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { store.setUnread(false, for: id) }
         .sheet(isPresented: $showingLocationComposer) {
             LocationComposerView { location in
                 store.addLocation(location, to: id)

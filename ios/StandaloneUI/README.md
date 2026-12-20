@@ -27,6 +27,8 @@ The microphone button opens dictation. Grant microphone and speech permissions, 
 
 Notification preferences are under **Settings → Notification preferences**. Enable notifications and schedule a local test. The test appears after about five seconds, subject to iOS notification settings. The prototype does not receive notifications from other devices.
 
+Long-press a conversation in a list to pin or unpin it, or mark it read or unread. Pinned conversations appear first. Opening a conversation clears its local unread marker.
+
 ## Files
 
 - `MeshLinkApp.swift` starts the app.
