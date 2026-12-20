@@ -2,6 +2,8 @@ import SwiftUI
 import MapKit
 import Speech
 import AVFoundation
+import UIKit
+import UserNotifications
 
 struct RootView: View {
     @EnvironmentObject private var store: DemoStore
@@ -794,12 +796,129 @@ struct PreferencesView: View {
                         Text("Dark").tag("Dark")
                     }
                 }
+                Section("Notifications") {
+                    NavigationLink("Notification preferences") {
+                        NotificationPreferencesView()
+                    }
+                }
                 Section("About") {
                     LabeledContent("Version", value: "UI prototype")
                 }
             }
             .navigationTitle("Settings")
             .onAppear { editedName = profileName }
+        }
+    }
+}
+
+struct NotificationPreferencesView: View {
+    @AppStorage("notificationsEnabled") private var enabled = false
+    @AppStorage("notificationSound") private var sound = true
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var authorization: UNAuthorizationStatus = .notDetermined
+    @State private var requesting = false
+    @State private var feedback = ""
+
+    private var authorized: Bool {
+        authorization == .authorized || authorization == .provisional || authorization == .ephemeral
+    }
+
+    var body: some View {
+        Form {
+            Section("Preferences") {
+                Toggle("Enable notifications", isOn: Binding(
+                    get: { enabled },
+                    set: { value in
+                        if value {
+                            Task { await enableNotifications() }
+                        } else {
+                            enabled = false
+                            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["meshlink-test"])
+                            feedback = "Notifications disabled in the prototype."
+                        }
+                    }
+                ))
+                .disabled(requesting)
+                Toggle("Play sound", isOn: $sound)
+                    .disabled(!enabled)
+                LabeledContent("System permission", value: permissionLabel)
+                if authorization == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                    Button("Open iOS Settings") { openURL(url) }
+                }
+            }
+            Section("Test") {
+                Button("Schedule test notification") {
+                    Task { await scheduleTest() }
+                }
+                .disabled(!enabled || !authorized)
+                Text("The test appears in about five seconds. You can leave the app to check the banner.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if !feedback.isEmpty {
+                    Text(feedback).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Notifications")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refreshPermission() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refreshPermission() } }
+        }
+    }
+
+    private var permissionLabel: String {
+        switch authorization {
+        case .authorized: return "Allowed"
+        case .denied: return "Denied"
+        case .notDetermined: return "Not requested"
+        case .provisional: return "Provisional"
+        case .ephemeral: return "Temporary"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    @MainActor private func refreshPermission() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorization = settings.authorizationStatus
+        if !authorized { enabled = false }
+    }
+
+    @MainActor private func enableNotifications() async {
+        requesting = true
+        defer { requesting = false }
+        do {
+            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            enabled = granted
+            feedback = granted ? "Notifications enabled." : "Permission was not granted."
+        } catch {
+            enabled = false
+            feedback = "Could not request notification permission."
+        }
+        await refreshPermission()
+    }
+
+    @MainActor private func scheduleTest() async {
+        let center = UNUserNotificationCenter.current()
+        await refreshPermission()
+        guard enabled && authorized else {
+            feedback = "Notifications are unavailable."
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "MeshLink test"
+        content.body = "Your local notification is working."
+        if sound { content.sound = .default }
+        let request = UNNotificationRequest(
+            identifier: "meshlink-test", content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
+        )
+        do {
+            try await center.add(request)
+            feedback = "Test notification scheduled."
+        } catch {
+            feedback = "Could not schedule the test notification."
         }
     }
 }
