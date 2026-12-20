@@ -47,4 +47,9 @@ final class DemoStore: ObservableObject {
         guard !clean.isEmpty else { return }
         conversations.append(Conversation(name: clean, kind: kind, messages: []))
     }
+
+    func deleteMessage(_ messageID: UUID, from conversationID: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        conversations[index].messages.removeAll { $0.id == messageID }
+    }
 }

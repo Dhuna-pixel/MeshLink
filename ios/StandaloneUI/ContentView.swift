@@ -129,6 +129,8 @@ struct ConversationView: View {
     @EnvironmentObject private var store: DemoStore
     let id: UUID
     @State private var draft = ""
+    @State private var messageToDelete: UUID?
+    @State private var showingDeleteConfirmation = false
 
     private var conversation: Conversation? {
         store.conversations.first { $0.id == id }
@@ -146,6 +148,14 @@ struct ConversationView: View {
                                     .padding(12)
                                     .background(message.outgoing ? Color.teal.opacity(0.22) : Color.gray.opacity(0.16))
                                     .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            messageToDelete = message.id
+                                            showingDeleteConfirmation = true
+                                        } label: {
+                                            Label("Delete for me", systemImage: "trash")
+                                        }
+                                    }
                                 if !message.outgoing { Spacer(minLength: 44) }
                             }
                             .id(message.id)
@@ -153,8 +163,8 @@ struct ConversationView: View {
                     }
                     .padding()
                 }
-                .onChange(of: conversation?.messages.count) { _, _ in
-                    if let last = conversation?.messages.last {
+                .onChange(of: conversation?.messages.count) { oldCount, newCount in
+                    if (newCount ?? 0) > (oldCount ?? 0), let last = conversation?.messages.last {
                         withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                     }
                 }
@@ -176,6 +186,17 @@ struct ConversationView: View {
         }
         .navigationTitle(conversation?.name ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Delete for me?", isPresented: $showingDeleteConfirmation) {
+            Button("Delete", role: .destructive) {
+                if let messageToDelete {
+                    store.deleteMessage(messageToDelete, from: id)
+                }
+                messageToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { messageToDelete = nil }
+        } message: {
+            Text("This removes the message from this prototype session.")
+        }
         .toolbar {
             if let conversation, conversation.kind == .chat {
                 ToolbarItem(placement: .principal) {
