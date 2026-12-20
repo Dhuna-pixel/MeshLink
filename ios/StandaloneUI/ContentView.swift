@@ -79,6 +79,8 @@ struct ConversationList: View {
     @State private var query = ""
     @State private var showingAdd = false
     @State private var newName = ""
+    @State private var channelToDelete: UUID?
+    @State private var showingChannelDelete = false
 
     private var filtered: [Conversation] {
         store.conversations.filter {
@@ -147,6 +149,14 @@ struct ConversationList: View {
                         Label(conversation.unread == 0 ? "Mark as unread" : "Mark as read",
                               systemImage: "envelope")
                     }
+                    if conversation.kind == .channel {
+                        Button(role: .destructive) {
+                            channelToDelete = conversation.id
+                            showingChannelDelete = true
+                        } label: {
+                            Label("Delete local channel", systemImage: "trash")
+                        }
+                    }
                 }
             }
             .overlay {
@@ -169,6 +179,16 @@ struct ConversationList: View {
                 TextField("Name", text: $newName)
                 Button("Add") { store.add(newName, kind: kind) }
                 Button("Cancel", role: .cancel) {}
+            }
+            .confirmationDialog("Delete local channel?", isPresented: $showingChannelDelete,
+                                titleVisibility: .visible) {
+                Button("Delete channel", role: .destructive) {
+                    if let channelToDelete { store.deleteChannel(channelToDelete) }
+                    channelToDelete = nil
+                }
+                Button("Cancel", role: .cancel) { channelToDelete = nil }
+            } message: {
+                Text("This removes the channel and its local message history.")
             }
         }
     }
@@ -331,6 +351,50 @@ struct ConversationView: View {
                     .accessibilityLabel("Group members")
                 }
             }
+            if conversation?.kind == .channel {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        ChannelDetailsView(channelID: id)
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("Channel details")
+                }
+            }
+        }
+    }
+}
+
+struct ChannelDetailsView: View {
+    @EnvironmentObject private var store: DemoStore
+    @Environment(\.dismiss) private var dismiss
+    let channelID: UUID
+    @State private var name = ""
+    @State private var description = ""
+    @State private var loaded = false
+
+    var body: some View {
+        Form {
+            Section("Channel details") {
+                TextField("Channel name", text: $name)
+                TextField("Description (optional)", text: $description, axis: .vertical)
+                    .lineLimit(2...5)
+            }
+            Section {
+                Button("Save changes") {
+                    store.updateChannel(channelID, name: name, description: description)
+                    dismiss()
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .navigationTitle("Channel Details")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard !loaded, let channel = store.conversations.first(where: { $0.id == channelID }) else { return }
+            name = channel.name
+            description = channel.channelDescription ?? ""
+            loaded = true
         }
     }
 }

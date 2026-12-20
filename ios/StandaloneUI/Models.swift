@@ -55,6 +55,7 @@ struct Conversation: Identifiable, Codable {
     var members: [GroupMember]? = nil
     var pinned: Bool? = nil
     var unreadCount: Int? = nil
+    var channelDescription: String? = nil
 
     var isPinned: Bool { pinned ?? false }
     var unread: Int { max(0, unreadCount ?? 0) }
@@ -183,5 +184,19 @@ final class DemoStore: ObservableObject {
         let count = unread ? max(1, conversations[index].unread) : 0
         guard conversations[index].unread != count else { return }
         conversations[index].unreadCount = count
+    }
+
+    func updateChannel(_ id: UUID, name: String, description: String) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty,
+              let index = conversations.firstIndex(where: { $0.id == id && $0.kind == .channel }) else { return }
+        var channel = conversations[index]
+        channel.name = cleanName
+        channel.channelDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        conversations[index] = channel
+    }
+
+    func deleteChannel(_ id: UUID) {
+        conversations.removeAll { $0.id == id && $0.kind == .channel }
     }
 }

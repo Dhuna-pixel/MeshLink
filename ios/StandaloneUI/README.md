@@ -31,6 +31,8 @@ Notification preferences are under **Settings → Notification preferences**. En
 
 Long-press a conversation in a list to pin or unpin it, or mark it read or unread. Pinned conversations appear first. Opening a conversation clears its local unread marker.
 
+Open a channel and tap its details button to edit its name and description. Long-press a channel in the Channels list to delete its local history after confirmation.
+
 ## Files
 
 - `MeshLinkApp.swift` starts the app.
