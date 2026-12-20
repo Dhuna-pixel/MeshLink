@@ -10,6 +10,16 @@ struct DemoMessage: Identifiable {
     let id = UUID()
     var text: String
     var outgoing: Bool
+    var timestamp: Date = .now
+}
+
+struct MessageSearchResult: Identifiable {
+    let id: UUID
+    let conversationID: UUID
+    let conversationName: String
+    let kind: ConversationKind
+    let text: String
+    let timestamp: Date
 }
 
 struct Conversation: Identifiable {

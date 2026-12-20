@@ -16,6 +16,8 @@ struct RootView: View {
                         .tabItem { Label("Groups", systemImage: "person.3") }
                     ConversationList(kind: .channel)
                         .tabItem { Label("Channels", systemImage: "number") }
+                    MessageSearchView()
+                        .tabItem { Label("Search", systemImage: "magnifyingglass") }
                     PreferencesView()
                         .tabItem { Label("Settings", systemImage: "gearshape") }
                 }
@@ -128,6 +130,7 @@ struct ConversationList: View {
 struct ConversationView: View {
     @EnvironmentObject private var store: DemoStore
     let id: UUID
+    var initialMessageID: UUID? = nil
     @State private var draft = ""
     @State private var messageToDelete: UUID?
     @State private var showingDeleteConfirmation = false
@@ -162,6 +165,11 @@ struct ConversationView: View {
                         }
                     }
                     .padding()
+                }
+                .onAppear {
+                    if let initialMessageID {
+                        proxy.scrollTo(initialMessageID, anchor: .center)
+                    }
                 }
                 .onChange(of: conversation?.messages.count) { oldCount, newCount in
                     if (newCount ?? 0) > (oldCount ?? 0), let last = conversation?.messages.last {
@@ -212,6 +220,84 @@ struct ConversationView: View {
                     .accessibilityLabel("Open profile for \(conversation.name)")
                 }
             }
+        }
+    }
+}
+
+struct MessageSearchView: View {
+    @EnvironmentObject private var store: DemoStore
+    @State private var query = ""
+    @State private var scope = "All"
+    @State private var useDateRange = false
+    @State private var startDate = Calendar.current.date(byAdding: .day, value: -7, to: .now) ?? .now
+    @State private var endDate = Date.now
+
+    private var results: [MessageSearchResult] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return [] }
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: startDate)
+        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: endDate)) ?? endDate
+        return store.conversations
+            .filter { scope == "All" || $0.kind.rawValue == scope }
+            .flatMap { conversation in
+                conversation.messages
+                    .filter { message in
+                        message.text.localizedCaseInsensitiveContains(term) &&
+                        (!useDateRange || (message.timestamp >= start && message.timestamp < end))
+                    }
+                    .map { message in
+                        MessageSearchResult(id: message.id, conversationID: conversation.id,
+                                            conversationName: conversation.name, kind: conversation.kind,
+                                            text: message.text, timestamp: message.timestamp)
+                    }
+            }
+            .sorted { $0.timestamp > $1.timestamp }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Filters") {
+                    Picker("Conversation type", selection: $scope) {
+                        Text("All").tag("All")
+                        ForEach(ConversationKind.allCases, id: \.self) { kind in
+                            Text(kind.rawValue).tag(kind.rawValue)
+                        }
+                    }
+                    Toggle("Filter by date", isOn: $useDateRange)
+                    if useDateRange {
+                        DatePicker("From", selection: $startDate, in: ...endDate, displayedComponents: .date)
+                        DatePicker("Through", selection: $endDate, in: startDate..., displayedComponents: .date)
+                    }
+                }
+                Section("Messages") {
+                    if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("Enter text to search local messages.")
+                            .foregroundStyle(.secondary)
+                    } else if results.isEmpty {
+                        Text("No matching messages")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(results) { result in
+                            NavigationLink {
+                                ConversationView(id: result.conversationID, initialMessageID: result.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(result.conversationName).font(.headline)
+                                    Text(result.text).lineLimit(3)
+                                    Text(result.timestamp.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Message Search")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Search message text")
         }
     }
 }
