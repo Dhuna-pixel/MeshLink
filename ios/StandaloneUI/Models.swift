@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 enum ConversationKind: String, CaseIterable, Codable {
     case chat = "Chats"
@@ -18,6 +19,8 @@ struct DemoMessage: Identifiable, Codable {
     var timestamp: Date = .now
     var location: DemoLocation? = nil
     var readStatus: DemoReadStatus? = nil
+    var wireID: String? = nil
+    var receiptSent: Bool? = nil
 }
 
 struct DemoLocation: Identifiable, Codable {
@@ -56,11 +59,13 @@ struct Conversation: Identifiable, Codable {
     var pinned: Bool? = nil
     var unreadCount: Int? = nil
     var channelDescription: String? = nil
+    var peerID: String? = nil
 
     var isPinned: Bool { pinned ?? false }
     var unread: Int { max(0, unreadCount ?? 0) }
 }
 
+@MainActor
 final class DemoStore: ObservableObject {
     @Published private(set) var persistenceError: String?
     @Published var conversations: [Conversation] {
@@ -127,17 +132,173 @@ final class DemoStore: ObservableObject {
         [GroupMember(name: "Alex"), GroupMember(name: "Sam")]
     }
 
+    var onSendPacket: ((@MainActor (MeshPacket) -> Void))?
+
+    func localNodeID() -> String {
+        let key = "localNodeID"
+        if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
+            return existing
+        }
+        let created = UUID().uuidString
+        UserDefaults.standard.set(created, forKey: key)
+        return created
+    }
+
+    private func localProfileName() -> String {
+        let saved = UserDefaults.standard.string(forKey: "profileName")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved.isEmpty ? "iPhone" : saved
+    }
+
+    func openConversation(with peer: ConnectedPeer) -> UUID {
+        if let existing = conversations.firstIndex(where: { $0.peerID == peer.id }) {
+            conversations[existing].name = peer.displayName
+            if !peer.status.isEmpty { conversations[existing].profileStatus = peer.status }
+            return conversations[existing].id
+        }
+        let conversation = Conversation(
+            name: peer.displayName,
+            kind: .chat,
+            messages: [],
+            profileStatus: peer.status,
+            peerID: peer.id
+        )
+        conversations.append(conversation)
+        return conversation.id
+    }
+
+    func receive(_ packet: MeshPacket) {
+        if packet.kind == .readReceipt {
+            for ci in conversations.indices {
+                if let mi = conversations[ci].messages.firstIndex(where: { $0.wireID == packet.payload && $0.outgoing }) {
+                    conversations[ci].messages[mi].readStatus = .read
+                }
+            }
+            return
+        }
+
+        // Ignore duplicate deliveries already stored locally.
+        if conversations.contains(where: { convo in convo.messages.contains(where: { $0.wireID == packet.messageId }) }) {
+            return
+        }
+
+        let index: Int
+        if packet.kind == .channel {
+            if let existing = conversations.firstIndex(where: {
+                $0.kind == .channel &&
+                $0.name.caseInsensitiveCompare(packet.destinationName) == .orderedSame
+            }) {
+                index = existing
+            } else {
+                conversations.append(Conversation(name: packet.destinationName, kind: .channel, messages: []))
+                index = conversations.count - 1
+            }
+        } else if let existing = conversations.firstIndex(where: { $0.peerID == packet.sourceId }) {
+            index = existing
+            conversations[index].name = packet.sourceName
+        } else {
+            conversations.append(Conversation(
+                name: packet.sourceName,
+                kind: .chat,
+                messages: [],
+                peerID: packet.sourceId
+            ))
+            index = conversations.count - 1
+        }
+
+        var message = DemoMessage(text: packet.payload, outgoing: false, wireID: packet.messageId)
+        if packet.kind == .location,
+           let data = packet.payload.data(using: .utf8),
+           let location = try? JSONDecoder().decode(DemoLocation.self, from: data),
+           location.isValid {
+            message.text = location.label
+            message.location = location
+        }
+
+        conversations[index].messages.append(message)
+        conversations[index].unreadCount = conversations[index].unread + 1
+        scheduleIncomingNotification(title: packet.sourceName, body: message.text)
+    }
+
+    func sendReadReceipts(for conversationID: UUID) {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationID }),
+              conversations[index].kind == .chat,
+              let peerID = conversations[index].peerID else { return }
+
+        let targetName = conversations[index].name
+        for mi in conversations[index].messages.indices {
+            let msg = conversations[index].messages[mi]
+            guard !msg.outgoing, msg.receiptSent != true, let wireID = msg.wireID else { continue }
+            conversations[index].messages[mi].receiptSent = true
+            let receipt = MeshPacket.make(
+                sourceId: localNodeID(),
+                sourceName: localProfileName(),
+                destinationId: peerID,
+                destinationName: targetName,
+                kind: .readReceipt,
+                payload: wireID
+            )
+            onSendPacket?(receipt)
+        }
+    }
+
+    private func scheduleIncomingNotification(title: String, body: String) {
+        guard UserDefaults.standard.bool(forKey: "notificationsEnabled") else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        if UserDefaults.standard.object(forKey: "notificationSound") as? Bool ?? true {
+            content.sound = .default
+        }
+        let request = UNNotificationRequest(identifier: "meshlink-\(UUID().uuidString)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     func send(_ text: String, to id: UUID) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
-        conversations[index].messages.append(DemoMessage(text: clean, outgoing: true, readStatus: .sent))
+        let wireID = UUID().uuidString
+        conversations[index].messages.append(
+            DemoMessage(text: clean, outgoing: true, readStatus: .sent, wireID: wireID)
+        )
+        dispatchPacket(for: conversations[index], wireID: wireID, kind: .text, payload: clean)
     }
 
     func addLocation(_ location: DemoLocation, to id: UUID) {
         guard location.isValid, let index = conversations.firstIndex(where: { $0.id == id }) else { return }
+        let wireID = UUID().uuidString
         conversations[index].messages.append(
-            DemoMessage(text: location.label, outgoing: true, location: location, readStatus: .sent)
+            DemoMessage(text: location.label, outgoing: true, location: location, readStatus: .sent, wireID: wireID)
         )
+        if let encoded = try? JSONEncoder().encode(location),
+           let json = String(data: encoded, encoding: .utf8) {
+            dispatchPacket(for: conversations[index], wireID: wireID, kind: .location, payload: json)
+        }
+    }
+
+    private func dispatchPacket(for conversation: Conversation, wireID: String, kind: WirePacketKind, payload: String) {
+        let destinationId: String
+        let packetKind: WirePacketKind
+        if conversation.kind == .channel {
+            destinationId = "BROADCAST"
+            packetKind = .channel
+        } else if let peerID = conversation.peerID {
+            destinationId = peerID
+            packetKind = kind
+        } else {
+            return
+        }
+
+        let packet = MeshPacket.make(
+            messageId: wireID,
+            sourceId: localNodeID(),
+            sourceName: localProfileName(),
+            destinationId: destinationId,
+            destinationName: conversation.name,
+            kind: packetKind,
+            payload: payload
+        )
+        onSendPacket?(packet)
     }
 
     func add(_ name: String, kind: ConversationKind) {

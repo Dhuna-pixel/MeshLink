@@ -23,6 +23,8 @@ struct RootView: View {
                         .tabItem { Label("Groups", systemImage: "person.3") }
                     ConversationList(kind: .channel)
                         .tabItem { Label("Channels", systemImage: "number") }
+                    NearbyView()
+                        .tabItem { Label("Nearby", systemImage: "antenna.radiowaves.left.and.right") }
                     MessageSearchView()
                         .tabItem { Label("Search", systemImage: "magnifyingglass") }
                     PreferencesView()
@@ -300,7 +302,10 @@ struct ConversationView: View {
         }
         .navigationTitle(conversation?.name ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { store.setUnread(false, for: id) }
+        .onAppear {
+            store.setUnread(false, for: id)
+            store.sendReadReceipts(for: id)
+        }
         .sheet(isPresented: $showingLocationComposer) {
             LocationComposerView { location in
                 store.addLocation(location, to: id)
@@ -1143,6 +1148,114 @@ struct NotificationPreferencesView: View {
             feedback = "Test notification scheduled."
         } catch {
             feedback = "Could not schedule the test notification."
+        }
+    }
+}
+
+struct NearbyView: View {
+    @EnvironmentObject private var store: DemoStore
+    @EnvironmentObject private var mesh: CoreBluetoothTransport
+    @AppStorage("profileName") private var profileName = ""
+    @AppStorage("profileStatus") private var profileStatus = ""
+    @State private var selectedChatID: UUID?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Mesh Control") {
+                    Toggle("Enable BLE Mesh", isOn: Binding(
+                        get: { mesh.isRunning },
+                        set: { enabled in
+                            mesh.updateProfile(name: profileName, status: profileStatus)
+                            enabled ? mesh.start() : mesh.stop()
+                        }
+                    ))
+                    LabeledContent("Status", value: mesh.bluetoothStatusText)
+                    LabeledContent("Node ID", value: String(mesh.localNodeId.prefix(8)))
+                }
+
+                Section("Connected Peers (\(mesh.connectedPeers.count))") {
+                    if mesh.connectedPeers.isEmpty {
+                        Text("No connected peers yet.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(mesh.connectedPeers) { peer in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(peer.displayName).font(.headline)
+                                if !peer.status.isEmpty {
+                                    Text(peer.status)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button("Chat") {
+                                selectedChatID = store.openConversation(with: peer)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .swipeActions {
+                            Button("Disconnect", role: .destructive) {
+                                mesh.disconnect(peer: peer)
+                            }
+                        }
+                    }
+                }
+
+                Section("Discovered Nearby (\(mesh.discoveredPeers.count))") {
+                    if mesh.discoveredPeers.isEmpty {
+                        Text(mesh.isRunning ? "Scanning for nearby MeshLink iPhones..." : "Turn on BLE Mesh to scan.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(mesh.discoveredPeers) { peer in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(peer.name)
+                                Text("RSSI \(peer.rssi) dBm")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if peer.isConnected {
+                                Text("Connected")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            } else {
+                                Button("Connect") {
+                                    mesh.connect(to: peer)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+
+                Section("BLE Log") {
+                    if mesh.logs.isEmpty {
+                        Text("No events yet.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(mesh.logs.prefix(25).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Nearby")
+            .navigationDestination(item: $selectedChatID) { id in
+                ConversationView(id: id)
+            }
+            .onChange(of: profileName) { _, newValue in
+                mesh.updateProfile(name: newValue, status: profileStatus)
+            }
+            .onChange(of: profileStatus) { _, newValue in
+                mesh.updateProfile(name: profileName, status: newValue)
+            }
         }
     }
 }
