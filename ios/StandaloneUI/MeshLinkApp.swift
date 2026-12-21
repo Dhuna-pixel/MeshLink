@@ -10,20 +10,13 @@ struct MeshLinkApp: App {
 
     init() {
         let demoStore = DemoStore()
-        let savedName = UserDefaults.standard.string(forKey: "profileName") ?? ""
-        let name = savedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iPhone" : savedName
-        let status = UserDefaults.standard.string(forKey: "profileStatus") ?? ""
         let transport = CoreBluetoothTransport(
+            identity: demoStore.identity,
             localNodeId: demoStore.localNodeID(),
-            localName: name,
-            localStatus: status
+            localName: demoStore.localProfileName(),
+            localAbout: demoStore.localProfileAbout()
         )
-        transport.onPacketDelivered = { [weak demoStore] packet in
-            demoStore?.receive(packet)
-        }
-        demoStore.onSendPacket = { [weak transport] packet in
-            transport?.send(packet)
-        }
+        demoStore.attach(transport: transport)
         _store = StateObject(wrappedValue: demoStore)
         _mesh = StateObject(wrappedValue: transport)
     }

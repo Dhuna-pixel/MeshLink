@@ -6,8 +6,11 @@ import AVFoundation
 import UIKit
 import UserNotifications
 
+// MARK: - RootView (5 clean tabs: Chats, Groups, Channels, Nearby, Settings)
+
 struct RootView: View {
     @EnvironmentObject private var store: DemoStore
+    @EnvironmentObject private var mesh: CoreBluetoothTransport
     @AppStorage("profileName") private var profileName = ""
     @AppStorage("appearance") private var appearance = "System"
 
@@ -25,14 +28,25 @@ struct RootView: View {
                         .tabItem { Label("Channels", systemImage: "number") }
                     NearbyView()
                         .tabItem { Label("Nearby", systemImage: "antenna.radiowaves.left.and.right") }
-                    MessageSearchView()
-                        .tabItem { Label("Search", systemImage: "magnifyingglass") }
                     PreferencesView()
                         .tabItem { Label("Settings", systemImage: "gearshape") }
                 }
             }
         }
         .preferredColorScheme(appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil)
+        .alert("Bluetooth is turned off", isPresented: Binding(
+            get: { mesh.isBluetoothOff && mesh.isRunning },
+            set: { _ in }
+        )) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("MeshLink needs Bluetooth enabled to discover nearby Android and iOS devices and relay emergency messages.")
+        }
         .alert("Local history", isPresented: Binding(
             get: { store.persistenceError != nil },
             set: { if !$0 { store.dismissPersistenceError() } }
@@ -44,169 +58,319 @@ struct RootView: View {
     }
 }
 
+// MARK: - OnboardingView
+
 struct OnboardingView: View {
+    @EnvironmentObject private var store: DemoStore
     @AppStorage("profileName") private var profileName = ""
+    @AppStorage("profileStatus") private var profileStatus = ""
     @State private var name = ""
+    @State private var status = ""
+    @State private var nodeId = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Spacer()
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(.teal)
-                .accessibilityHidden(true)
-            Text("Welcome to MeshLink")
-                .font(.largeTitle.bold())
-            Text("Set up your display profile to explore the messaging interface.")
-                .foregroundStyle(.secondary)
-            TextField("Display name", text: $name)
-                .textFieldStyle(.roundedBorder)
-                .textContentType(.nickname)
-            Button {
-                profileName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            } label: {
-                Text("Continue")
-                    .frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Spacer(minLength: 32)
+                Image(systemName: "antenna.radiowaves.left.and.right.circle.fill")
+                    .font(.system(size: 64))
+                    .foregroundStyle(.teal)
+                    .accessibilityHidden(true)
+                Text("Create your MeshLink profile")
+                    .font(.largeTitle.bold())
+                Text("Offline, encrypted peer-to-peer messaging over Bluetooth Low Energy — compatible with Android and iOS MeshLink.")
+                    .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("Nickname (required)", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .textContentType(.nickname)
+                    TextField("About / status (optional)", text: $status)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Unique Mesh ID", text: $nodeId)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                }
+
+                Button {
+                    let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanStatus = status.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanId = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    profileName = cleanName
+                    profileStatus = cleanStatus
+                    store.syncLocalProfile(nodeId: cleanId.isEmpty ? nil : cleanId, name: cleanName, about: cleanStatus)
+                } label: {
+                    Text("Join the Mesh")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Text("Keys (EC P-256 + RSA-2048) are generated securely inside the iOS Keychain on first use.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Spacer()
+            .padding(24)
         }
-        .padding(28)
+        .onAppear {
+            if nodeId.isEmpty { nodeId = store.localNodeID() }
+        }
     }
 }
+
+// MARK: - ConversationList
 
 struct ConversationList: View {
     @EnvironmentObject private var store: DemoStore
     let kind: ConversationKind
-    @State private var query = ""
-    @State private var showingAdd = false
+
+    @State private var showingComposer = false
+    @State private var showingSearch = false
     @State private var newName = ""
-    @State private var channelToDelete: UUID?
-    @State private var showingChannelDelete = false
+    @State private var newPassphrase = ""
+    @State private var selectedGroupMemberIds = Set<String>()
+    @State private var channelDeleteTarget: Conversation?
+    @State private var errorMessage: String?
 
     private var filtered: [Conversation] {
-        store.conversations.filter {
-            $0.kind == kind && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
-        }
-        .sorted { $0.isPinned && !$1.isPinned }
-    }
-
-    private var symbol: String {
-        switch kind {
-        case .chat: return "person.crop.circle.fill"
-        case .group: return "person.3.fill"
-        case .channel: return "number.circle.fill"
-        }
+        store.conversations
+            .filter { $0.kind == kind }
+            .sorted {
+                if $0.isPinned != $1.isPinned { return $0.isPinned && !$1.isPinned }
+                let t0 = $0.messages.last?.timestamp ?? .distantPast
+                let t1 = $1.messages.last?.timestamp ?? .distantPast
+                return t0 > t1
+            }
     }
 
     var body: some View {
         NavigationStack {
-            List(filtered) { conversation in
-                NavigationLink {
-                    ConversationView(id: conversation.id)
-                } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: symbol)
-                            .font(.system(size: kind == .group ? 26 : 36))
-                            .foregroundStyle(.teal)
-                            .frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 5) {
-                                Text(conversation.name).font(.headline)
-                                if conversation.isPinned {
-                                    Image(systemName: "pin.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.teal)
-                                        .accessibilityLabel("Pinned")
-                                }
-                            }
-                            Text(conversation.messages.last?.text ?? "No messages yet")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if conversation.unread > 0 {
-                            Text("\(conversation.unread)")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.teal, in: Capsule())
-                                .accessibilityLabel("\(conversation.unread) unread")
-                        }
-                    }
-                    .padding(.vertical, 5)
-                }
-                .contextMenu {
-                    Button {
-                        store.setPinned(!conversation.isPinned, for: conversation.id)
-                    } label: {
-                        Label(conversation.isPinned ? "Unpin conversation" : "Pin conversation",
-                              systemImage: conversation.isPinned ? "pin.slash" : "pin")
-                    }
-                    Button {
-                        store.setUnread(conversation.unread == 0, for: conversation.id)
-                    } label: {
-                        Label(conversation.unread == 0 ? "Mark as unread" : "Mark as read",
-                              systemImage: "envelope")
-                    }
-                    if conversation.kind == .channel {
-                        Button(role: .destructive) {
-                            channelToDelete = conversation.id
-                            showingChannelDelete = true
-                        } label: {
-                            Label("Delete local channel", systemImage: "trash")
-                        }
-                    }
-                }
-            }
-            .overlay {
+            List {
                 if filtered.isEmpty {
-                    ContentUnavailableView("No conversations", systemImage: "bubble.left")
+                    ContentUnavailableView(
+                        kind == .chat ? "No conversations yet" : (kind == .group ? "No groups yet" : "No channels yet"),
+                        systemImage: kind == .chat ? "bubble.left.and.bubble.right" : (kind == .group ? "person.3" : "number"),
+                        description: Text(kind == .chat
+                                          ? "Turn on BLE Mesh in Nearby or pair via QR to start an encrypted chat."
+                                          : "Tap + to create or join.")
+                    )
+                }
+                ForEach(filtered) { convo in
+                    NavigationLink {
+                        ConversationView(id: convo.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.teal.opacity(0.16))
+                                    .frame(width: 44, height: 44)
+                                Image(systemName: iconName(for: convo))
+                                    .foregroundStyle(.teal)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 5) {
+                                    Text(convo.name).font(.headline)
+                                    if convo.isPinned {
+                                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.teal)
+                                    }
+                                    if convo.kind == .chat, let pid = convo.peerID, store.verifiedPeers.contains(where: { $0.id == pid }) {
+                                        Image(systemName: "checkmark.seal.fill").font(.caption2).foregroundStyle(.green)
+                                    }
+                                    if convo.kind == .channel && convo.isProtectedChannel {
+                                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.orange)
+                                    }
+                                }
+                                Text(convo.messages.last.map { $0.location != nil ? "📍 \($0.text)" : $0.text } ?? (convo.channelDescription ?? (convo.kind == .chat ? "End-to-end encrypted" : "No messages yet")))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if convo.unread > 0 {
+                                Text("\(convo.unread)")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.teal, in: Capsule())
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .contextMenu {
+                        Button(convo.isPinned ? "Unpin" : "Pin") {
+                            store.setPinned(!convo.isPinned, for: convo.id)
+                        }
+                        Button(convo.unread > 0 ? "Mark read" : "Mark unread") {
+                            store.setUnread(convo.unread == 0, for: convo.id)
+                        }
+                        if kind == .channel {
+                            Button("Leave & delete history", role: .destructive) {
+                                channelDeleteTarget = convo
+                            }
+                        }
+                    }
                 }
             }
             .navigationTitle(kind.rawValue)
-            .searchable(text: $query, prompt: "Search")
             .toolbar {
-                Button {
-                    newName = ""
-                    showingAdd = true
-                } label: {
-                    Image(systemName: "plus")
+                if kind == .chat {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showingSearch = true } label: {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        .accessibilityLabel("Search history")
+                    }
                 }
-                .accessibilityLabel("Add conversation")
-            }
-            .alert("New conversation", isPresented: $showingAdd) {
-                TextField("Name", text: $newName)
-                Button("Add") { store.add(newName, kind: kind) }
-                Button("Cancel", role: .cancel) {}
-            }
-            .confirmationDialog("Delete local channel?", isPresented: $showingChannelDelete,
-                                titleVisibility: .visible) {
-                Button("Delete channel", role: .destructive) {
-                    if let channelToDelete { store.deleteChannel(channelToDelete) }
-                    channelToDelete = nil
+                if kind != .chat {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            newName = ""
+                            newPassphrase = ""
+                            selectedGroupMemberIds.removeAll()
+                            showingComposer = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                    }
                 }
-                Button("Cancel", role: .cancel) { channelToDelete = nil }
+            }
+            .sheet(isPresented: $showingSearch) {
+                NavigationStack {
+                    MessageSearchView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showingSearch = false }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showingComposer) {
+                composerSheet
+            }
+            .alert("Leave channel?", isPresented: Binding(
+                get: { channelDeleteTarget != nil },
+                set: { if !$0 { channelDeleteTarget = nil } }
+            )) {
+                Button("Leave & Delete", role: .destructive) {
+                    if let target = channelDeleteTarget { store.deleteChannel(target.id) }
+                    channelDeleteTarget = nil
+                }
+                Button("Cancel", role: .cancel) { channelDeleteTarget = nil }
             } message: {
-                Text("This removes the channel and its local message history.")
+                Text("This leaves \(channelDeleteTarget?.name ?? "the channel") and removes its local messages.")
+            }
+            .alert("Error", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+    }
+
+    private func iconName(for convo: Conversation) -> String {
+        switch convo.kind {
+        case .chat: return "person.fill"
+        case .group: return "person.3.fill"
+        case .channel: return convo.isProtectedChannel ? "lock.shield.fill" : "number"
+        }
+    }
+
+    private var composerSheet: some View {
+        NavigationStack {
+            Form {
+                if kind == .channel {
+                    Section("Join or Create Channel") {
+                        TextField("Channel name (e.g. #emergency)", text: $newName)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        SecureField("Passphrase (optional — AES-256-GCM)", text: $newPassphrase)
+                    }
+                    Section("Suggested") {
+                        ForEach(ChannelCodec.suggestedChannels, id: \.self) { ch in
+                            Button(ch) { newName = ch }
+                        }
+                    }
+                } else if kind == .group {
+                    Section("New Dynamic Group") {
+                        TextField("Group name", text: $newName)
+                    }
+                    Section("Select Members (up to 7 others)") {
+                        let known = store.knownProfiles.map { $0.profile.card }
+                        if known.isEmpty {
+                            Text("Connect to peers or scan QR codes first to add signed members.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(known) { card in
+                            Button {
+                                if selectedGroupMemberIds.contains(card.id) {
+                                    selectedGroupMemberIds.remove(card.id)
+                                } else if selectedGroupMemberIds.count < GroupChat.maxMembers - 1 {
+                                    selectedGroupMemberIds.insert(card.id)
+                                }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(card.name).foregroundStyle(.primary)
+                                        Text(card.id).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if selectedGroupMemberIds.contains(card.id) {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(kind == .channel ? "Join Channel" : "New Group")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingComposer = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(kind == .channel ? "Join" : "Create") {
+                        do {
+                            if kind == .channel {
+                                try store.joinChannel(rawName: newName, passphrase: newPassphrase)
+                            } else {
+                                let members = store.knownProfiles.map { $0.profile.card }.filter { selectedGroupMemberIds.contains($0.id) }
+                                try store.createDynamicGroup(name: newName, memberCards: members)
+                            }
+                            showingComposer = false
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                    .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
             }
         }
     }
 }
 
+// MARK: - ConversationView
+
 struct ConversationView: View {
     @EnvironmentObject private var store: DemoStore
     let id: UUID
-    var initialMessageID: UUID? = nil
+
     @State private var draft = ""
-    @State private var messageToDelete: UUID?
-    @State private var showingDeleteConfirmation = false
     @State private var showingLocationComposer = false
     @State private var showingDictation = false
     @State private var selectedLocation: DemoLocation?
+    @State private var showingGroupMembers = false
+    @State private var showingChannelDetails = false
+    @State private var showingContactProfile = false
+    @State private var showingDeleteConfirmation = false
+    @State private var messageToDelete: UUID?
 
     private var conversation: Conversation? {
         store.conversations.first { $0.id == id }
@@ -214,88 +378,78 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        ForEach(conversation?.messages ?? []) { message in
-                            HStack {
-                                if message.outgoing { Spacer(minLength: 44) }
-                                VStack(alignment: message.outgoing ? .trailing : .leading, spacing: 3) {
-                                    Group {
-                                        if let location = message.location {
-                                            Button {
-                                                selectedLocation = location
-                                            } label: {
-                                                LocationPinCard(location: location)
-                                            }
-                                            .buttonStyle(.plain)
-                                        } else {
-                                            Text(message.text)
-                                                .padding(12)
-                                                .background(message.outgoing ? Color.teal.opacity(0.22) : Color.gray.opacity(0.16))
-                                                .clipShape(RoundedRectangle(cornerRadius: 16))
-                                        }
-                                    }
-                                    .contextMenu {
-                                        if message.outgoing && message.readStatus != .read {
-                                            Button {
-                                                store.simulateReadReceipt(for: message.id, in: id)
-                                            } label: {
-                                                Label("Simulate read receipt", systemImage: "checkmark")
-                                            }
-                                        }
-                                        Button(role: .destructive) {
-                                            messageToDelete = message.id
-                                            showingDeleteConfirmation = true
-                                        } label: {
-                                            Label("Delete for me", systemImage: "trash")
-                                        }
-                                    }
-                                    if message.outgoing {
-                                        ReadIndicator(isRead: message.readStatus == .read)
-                                    }
-                                }
-                                if !message.outgoing { Spacer(minLength: 44) }
+            if let convo = conversation {
+                if convo.kind == .chat {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.teal)
+                        Text(convo.peerID != nil && store.verifiedPeers.contains(where: { $0.id == convo.peerID })
+                             ? "End-to-end encrypted · Verified peer"
+                             : "End-to-end encrypted · Unverified fingerprint")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 4)
+                    .background(Color(.secondarySystemBackground))
+                } else if convo.kind == .channel {
+                    HStack(spacing: 6) {
+                        Image(systemName: convo.isProtectedChannel ? "lock.shield.fill" : "dot.radiowaves.left.and.right")
+                            .font(.caption2)
+                            .foregroundStyle(convo.isProtectedChannel ? .orange : .teal)
+                        Text(convo.isProtectedChannel ? "AES-256-GCM passphrase room" : "Signed open local broadcast")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 4)
+                    .background(Color(.secondarySystemBackground))
+                }
+
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(convo.messages) { msg in
+                                messageBubble(msg, convo: convo)
+                                    .id(msg.id)
                             }
-                            .id(message.id)
+                        }
+                        .padding()
+                    }
+                    .onChange(of: convo.messages.count) { _, _ in
+                        if let last = convo.messages.last {
+                            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                         }
                     }
-                    .padding()
                 }
-                .onAppear {
-                    if let initialMessageID {
-                        proxy.scrollTo(initialMessageID, anchor: .center)
-                    }
-                }
-                .onChange(of: conversation?.messages.count) { oldCount, newCount in
-                    if (newCount ?? 0) > (oldCount ?? 0), let last = conversation?.messages.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
+            } else {
+                ContentUnavailableView("Conversation not found", systemImage: "bubble.left.and.exclamationmark.bubble.right")
             }
-            HStack {
-                Button {
-                    showingDictation = true
-                } label: {
-                    Image(systemName: "mic").font(.title3)
-                }
-                .accessibilityLabel("Dictate message")
-                Button {
-                    showingLocationComposer = true
-                } label: {
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button { showingLocationComposer = true } label: {
                     Image(systemName: "mappin.and.ellipse").font(.title3)
                 }
-                .accessibilityLabel("Add location pin")
+                .accessibilityLabel("Share GPS pin")
+
+                Button { showingDictation = true } label: {
+                    Image(systemName: "mic.fill").font(.title3)
+                }
+                .accessibilityLabel("Offline dictation")
+
                 TextField("Message", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
                     .lineLimit(1...4)
+                    .textFieldStyle(.roundedBorder)
+
                 Button {
                     store.send(draft, to: id)
                     draft = ""
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title)
                 }
-                .accessibilityLabel("Send message")
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding()
@@ -303,13 +457,34 @@ struct ConversationView: View {
         .navigationTitle(conversation?.name ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            store.activeConversationID = id
             store.setUnread(false, for: id)
             store.sendReadReceipts(for: id)
         }
-        .sheet(isPresented: $showingLocationComposer) {
-            LocationComposerView { location in
-                store.addLocation(location, to: id)
+        .onDisappear {
+            if store.activeConversationID == id { store.activeConversationID = nil }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let convo = conversation {
+                    if convo.kind == .chat, convo.peerID != nil {
+                        Button { showingContactProfile = true } label: {
+                            Image(systemName: "person.text.rectangle")
+                        }
+                    } else if convo.kind == .group {
+                        Button { showingGroupMembers = true } label: {
+                            Image(systemName: "person.2")
+                        }
+                    } else if convo.kind == .channel {
+                        Button { showingChannelDetails = true } label: {
+                            Image(systemName: "info.circle")
+                        }
+                    }
+                }
             }
+        }
+        .sheet(isPresented: $showingLocationComposer) {
+            LocationComposerView { loc in store.addLocation(loc, to: id) }
         }
         .sheet(isPresented: $showingDictation) {
             DictationView { text in
@@ -318,839 +493,108 @@ struct ConversationView: View {
                 draft = draft.isEmpty ? clean : draft + " " + clean
             }
         }
-        .sheet(item: $selectedLocation) { location in
-            LocationMapView(location: location)
+        .sheet(item: $selectedLocation) { loc in LocationMapView(location: loc) }
+        .sheet(isPresented: $showingGroupMembers) { GroupMembersView(conversationID: id) }
+        .sheet(isPresented: $showingChannelDetails) { ChannelDetailsView(conversationID: id) }
+        .sheet(isPresented: $showingContactProfile) {
+            if let pid = conversation?.peerID {
+                NavigationStack {
+                    ContactProfileView(peerId: pid, fallbackName: conversation?.name ?? pid)
+                }
+            }
         }
         .alert("Delete for me?", isPresented: $showingDeleteConfirmation) {
             Button("Delete", role: .destructive) {
-                if let messageToDelete {
-                    store.deleteMessage(messageToDelete, from: id)
-                }
+                if let mid = messageToDelete { store.deleteMessage(mid, from: id) }
                 messageToDelete = nil
             }
             Button("Cancel", role: .cancel) { messageToDelete = nil }
         } message: {
-            Text("This removes the message from local prototype history.")
-        }
-        .toolbar {
-            if let conversation, conversation.kind == .chat {
-                ToolbarItem(placement: .principal) {
-                    NavigationLink {
-                        ParticipantProfileView(conversation: conversation)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(conversation.name).font(.headline)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                        }
-                    }
-                    .accessibilityLabel("Open profile for \(conversation.name)")
-                }
-            }
-            if conversation?.kind == .group {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        GroupMembersView(groupID: id)
-                    } label: {
-                        Image(systemName: "person.3")
-                    }
-                    .accessibilityLabel("Group members")
-                }
-            }
-            if conversation?.kind == .channel {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        ChannelDetailsView(channelID: id)
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .accessibilityLabel("Channel details")
-                }
-            }
-        }
-    }
-}
-
-struct ChannelDetailsView: View {
-    @EnvironmentObject private var store: DemoStore
-    @Environment(\.dismiss) private var dismiss
-    let channelID: UUID
-    @State private var name = ""
-    @State private var description = ""
-    @State private var loaded = false
-
-    var body: some View {
-        Form {
-            Section("Channel details") {
-                TextField("Channel name", text: $name)
-                TextField("Description (optional)", text: $description, axis: .vertical)
-                    .lineLimit(2...5)
-            }
-            Section {
-                Button("Save changes") {
-                    store.updateChannel(channelID, name: name, description: description)
-                    dismiss()
-                }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .navigationTitle("Channel Details")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            guard !loaded, let channel = store.conversations.first(where: { $0.id == channelID }) else { return }
-            name = channel.name
-            description = channel.channelDescription ?? ""
-            loaded = true
-        }
-    }
-}
-
-@MainActor
-final class DictationController: ObservableObject {
-    @Published var transcript = ""
-    @Published private(set) var isListening = false
-    @Published private(set) var isStarting = false
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var levels = Array(repeating: 0.0, count: 24)
-    private var engine: AVAudioEngine?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private var tapInstalled = false
-    private var audioSessionActive = false
-    private var sessionID = UUID()
-
-    func start() {
-        guard !isStarting, !isListening else { return }
-        let token = UUID()
-        sessionID = token
-        isStarting = true
-        errorMessage = nil
-        Task { @MainActor in
-            let authorization = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-            }
-            guard sessionID == token else { return }
-            guard authorization == .authorized else {
-                fail("Speech recognition permission is required.")
-                return
-            }
-            let microphoneAllowed = await AVAudioApplication.requestRecordPermission()
-            guard sessionID == token else { return }
-            guard microphoneAllowed else {
-                fail("Microphone permission is required.")
-                return
-            }
-            guard let recognizer = SFSpeechRecognizer(locale: .current),
-                  recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-                fail("On-device dictation is unavailable for this device or language.")
-                return
-            }
-            beginAudio(recognizer: recognizer, token: token)
+            Text("Removes this message from your local encrypted history only.")
         }
     }
 
-    private func beginAudio(recognizer: SFSpeechRecognizer, token: UUID) {
-        do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement)
-            try audioSession.setActive(true)
-            audioSessionActive = true
-            let engine = AVAudioEngine()
-            self.engine = engine
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                fail("No microphone input is available.")
-                return
-            }
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.requiresOnDeviceRecognition = true
-            request.shouldReportPartialResults = true
-            self.request = request
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                request.append(buffer)
-                let level = Self.audioLevel(buffer)
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == token else { return }
-                    self.levels.removeFirst()
-                    self.levels.append(level)
+    private func messageBubble(_ msg: DemoMessage, convo: Conversation) -> some View {
+        HStack {
+            if msg.outgoing { Spacer(minLength: 48) }
+            VStack(alignment: msg.outgoing ? .trailing : .leading, spacing: 4) {
+                if !msg.outgoing, convo.kind != .chat, let sender = msg.senderName, !sender.isEmpty {
+                    Text(sender).font(.caption2.bold()).foregroundStyle(.teal)
                 }
-            }
-            tapInstalled = true
-            engine.prepare()
-            try engine.start()
-            isStarting = false
-            isListening = true
-            task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self, self.sessionID == token else { return }
-                    if let result {
-                        self.transcript = result.bestTranscription.formattedString
-                        if result.isFinal { self.stop() }
-                    }
-                    if error != nil, self.sessionID == token {
-                        self.fail("Dictation stopped. You can review the text or try again.")
-                    }
-                }
-            }
-        } catch {
-            fail("Could not start the microphone. Please try again.")
-        }
-    }
-
-    nonisolated private static func audioLevel(_ buffer: AVAudioPCMBuffer) -> Double {
-        guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-        let count = Int(buffer.frameLength)
-        var sum = 0.0
-        var samples = 0
-        for index in stride(from: 0, to: count, by: 16) {
-            let value = Double(channel[index])
-            sum += value * value
-            samples += 1
-        }
-        guard samples > 0 else { return 0 }
-        let rms = sqrt(sum / Double(samples))
-        guard rms.isFinite, rms > 0 else { return 0 }
-        let decibels = 20 * log10(rms)
-        return min(1, max(0, (decibels + 55) / 45))
-    }
-
-    func stop() {
-        sessionID = UUID()
-        if let engine {
-            if engine.isRunning { engine.stop() }
-            if tapInstalled { engine.inputNode.removeTap(onBus: 0) }
-        }
-        tapInstalled = false
-        request?.endAudio()
-        task?.cancel()
-        task = nil
-        request = nil
-        engine = nil
-        if audioSessionActive {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            audioSessionActive = false
-        }
-        isListening = false
-        isStarting = false
-        levels = Array(repeating: 0, count: 24)
-    }
-
-    private func fail(_ message: String) {
-        stop()
-        errorMessage = message
-    }
-}
-
-struct DictationView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var controller = DictationController()
-    let onUse: (String) -> Void
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Dictation") {
-                    AudioWaveformView(levels: controller.levels, isListening: controller.isListening)
-                    TextEditor(text: $controller.transcript)
-                        .frame(minHeight: 120)
-                        .disabled(controller.isListening || controller.isStarting)
-                    if controller.isListening {
-                        Button("Stop listening") { controller.stop() }
-                    } else {
-                        Button("Start listening") { controller.start() }
-                            .disabled(controller.isStarting)
-                    }
-                    if controller.isStarting { ProgressView("Requesting permission") }
-                }
-                Section {
-                    Text("Dictation stays on this device when supported. Review the text before adding it to your draft.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    if let error = controller.errorMessage {
-                        Text(error).foregroundStyle(.red)
-                    }
-                }
-            }
-            .navigationTitle("Dictate message")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Use text") {
-                        controller.stop()
-                        onUse(controller.transcript)
-                        dismiss()
-                    }
-                    .disabled(controller.isListening || controller.isStarting ||
-                              controller.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .onDisappear { controller.stop() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { controller.stop() }
-        }
-    }
-}
-
-struct AudioWaveformView: View {
-    let levels: [Double]
-    let isListening: Bool
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
-                Capsule()
-                    .fill(isListening ? Color.teal : Color.gray.opacity(0.35))
-                    .frame(width: 5, height: max(4, CGFloat(level) * 44))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 50)
-        .animation(.linear(duration: 0.06), value: levels)
-        .accessibilityHidden(true)
-    }
-}
-
-struct ReadIndicator: View {
-    let isRead: Bool
-
-    var body: some View {
-        HStack(spacing: 4) {
-            HStack(spacing: -7) {
-                Image(systemName: "checkmark")
-                if isRead { Image(systemName: "checkmark") }
-            }
-            .foregroundStyle(isRead ? Color.teal : Color.secondary)
-            Text(isRead ? "Read (demo)" : "Sent locally")
-                .foregroundStyle(.secondary)
-        }
-        .font(.caption2)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isRead ? "Read, simulated" : "Sent locally")
-    }
-}
-
-struct GroupMembersView: View {
-    @EnvironmentObject private var store: DemoStore
-    let groupID: UUID
-    @State private var newName = ""
-    @State private var memberToRemove: UUID?
-    @State private var showingRemoveConfirmation = false
-
-    private var members: [GroupMember] {
-        store.conversations.first { $0.id == groupID }?.members ?? []
-    }
-
-    private var cleanName: String {
-        newName.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var duplicate: Bool {
-        members.contains { $0.name.localizedCaseInsensitiveCompare(cleanName) == .orderedSame }
-    }
-
-    var body: some View {
-        Form {
-            Section("Members (\(members.count))") {
-                if members.isEmpty {
-                    Text("No members added yet").foregroundStyle(.secondary)
-                }
-                ForEach(members) { member in
-                    HStack {
-                        Label(member.name, systemImage: "person.crop.circle")
-                        Spacer()
-                        Button(role: .destructive) {
-                            memberToRemove = member.id
-                            showingRemoveConfirmation = true
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Remove \(member.name)")
-                    }
-                }
-            }
-            Section("Add member") {
-                TextField("Display name", text: $newName)
-                if duplicate && !cleanName.isEmpty {
-                    Text("This name is already in the group.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Button("Add member") {
-                    store.addMember(cleanName, to: groupID)
-                    newName = ""
-                }
-                .disabled(cleanName.isEmpty || duplicate)
-            }
-        }
-        .navigationTitle("Group Members")
-        .navigationBarTitleDisplayMode(.inline)
-        .alert("Remove member?", isPresented: $showingRemoveConfirmation) {
-            Button("Remove", role: .destructive) {
-                if let memberToRemove {
-                    store.removeMember(memberToRemove, from: groupID)
-                }
-                memberToRemove = nil
-            }
-            Button("Cancel", role: .cancel) { memberToRemove = nil }
-        } message: {
-            Text("This removes the member from the local group list.")
-        }
-    }
-}
-
-struct LocationPinCard: View {
-    let location: DemoLocation
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "mappin.circle.fill")
-                .font(.title2)
-                .foregroundStyle(.teal)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(location.label).font(.headline)
-                Text("\(location.latitude.formatted()), \(location.longitude.formatted())")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Text("View map").font(.caption)
-            }
-        }
-        .padding(12)
-        .background(Color.teal.opacity(0.14))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-    }
-}
-
-struct LocationComposerView: View {
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var locator = CurrentLocationController()
-    @State private var label = ""
-    @State private var latitude = ""
-    @State private var longitude = ""
-    let onAdd: (DemoLocation) -> Void
-
-    private var location: DemoLocation? {
-        guard let lat = Double(latitude.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let lon = Double(longitude.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pin = DemoLocation(label: cleanLabel.isEmpty ? "Location pin" : cleanLabel,
-                               latitude: lat, longitude: lon)
-        return pin.isValid ? pin : nil
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Pin details") {
-                    Button {
-                        locator.request()
-                    } label: {
-                        Label("Use current location", systemImage: "location")
-                    }
-                    .disabled(locator.isRequesting)
-                    if locator.isRequesting { ProgressView("Finding location") }
-                    if let message = locator.message {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    TextField("Label (optional)", text: $label)
-                    TextField("Latitude", text: $latitude)
-                        .keyboardType(.numbersAndPunctuation)
-                        .textInputAutocapitalization(.never)
-                    TextField("Longitude", text: $longitude)
-                        .keyboardType(.numbersAndPunctuation)
-                        .textInputAutocapitalization(.never)
-                }
-                Section {
-                    Text("Enter latitude from −90 to 90 and longitude from −180 to 180.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Add location pin")
-            .navigationBarTitleDisplayMode(.inline)
-            .onReceive(locator.$location.compactMap { $0 }) { fix in
-                latitude = String(format: "%.6f", fix.coordinate.latitude)
-                longitude = String(format: "%.6f", fix.coordinate.longitude)
-            }
-            .onDisappear { locator.cancel() }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add pin") {
-                        guard let location else { return }
-                        onAdd(location)
-                        dismiss()
-                    }
-                    .disabled(location == nil)
-                }
-            }
-        }
-    }
-}
-
-@MainActor
-final class CurrentLocationController: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published private(set) var location: CLLocation?
-    @Published private(set) var isRequesting = false
-    @Published private(set) var message: String?
-    private let manager = CLLocationManager()
-
-    override init() {
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-    }
-
-    func request() {
-        guard !isRequesting else { return }
-        location = nil
-        message = nil
-        isRequesting = true
-        handleAuthorization()
-    }
-
-    private func handleAuthorization() {
-        guard isRequesting else { return }
-        switch manager.authorizationStatus {
-        case .notDetermined:
-            manager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse, .authorizedAlways:
-            manager.requestLocation()
-        case .denied, .restricted:
-            isRequesting = false
-            message = "Location access is unavailable. Enter coordinates manually or change permission in iOS Settings."
-        @unknown default:
-            isRequesting = false
-            message = "Location access is unavailable."
-        }
-    }
-
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        handleAuthorization()
-    }
-
-    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard isRequesting else { return }
-        isRequesting = false
-        guard let fix = locations.last(where: { $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) }) else {
-            message = "No usable location was found. Try again or enter coordinates manually."
-            return
-        }
-        location = fix
-        message = "Coordinates filled in. Review them before adding the pin."
-    }
-
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        guard isRequesting else { return }
-        isRequesting = false
-        message = "Could not determine your location. Try again or enter coordinates manually."
-    }
-
-    func cancel() {
-        isRequesting = false
-        manager.stopUpdatingLocation()
-    }
-}
-
-struct LocationMapView: View {
-    @Environment(\.dismiss) private var dismiss
-    let location: DemoLocation
-
-    private var coordinate: CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                Map(initialPosition: .region(MKCoordinateRegion(
-                    center: coordinate,
-                    span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-                ))) {
-                    Marker(location.label, coordinate: coordinate)
-                }
-                Text(location.label).font(.title2.bold())
-                Text("\(location.latitude.formatted()), \(location.longitude.formatted())")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .padding()
-            .navigationTitle("Location")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-struct MessageSearchView: View {
-    @EnvironmentObject private var store: DemoStore
-    @State private var query = ""
-    @State private var scope = "All"
-    @State private var useDateRange = false
-    @State private var startDate = Calendar.current.date(byAdding: .day, value: -7, to: .now) ?? .now
-    @State private var endDate = Date.now
-
-    private var results: [MessageSearchResult] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return [] }
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: startDate)
-        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: endDate)) ?? endDate
-        return store.conversations
-            .filter { scope == "All" || $0.kind.rawValue == scope }
-            .flatMap { conversation in
-                conversation.messages
-                    .filter { message in
-                        message.text.localizedCaseInsensitiveContains(term) &&
-                        (!useDateRange || (message.timestamp >= start && message.timestamp < end))
-                    }
-                    .map { message in
-                        MessageSearchResult(id: message.id, conversationID: conversation.id,
-                                            conversationName: conversation.name, kind: conversation.kind,
-                                            text: message.text, timestamp: message.timestamp)
-                    }
-            }
-            .sorted { $0.timestamp > $1.timestamp }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Filters") {
-                    Picker("Conversation type", selection: $scope) {
-                        Text("All").tag("All")
-                        ForEach(ConversationKind.allCases, id: \.self) { kind in
-                            Text(kind.rawValue).tag(kind.rawValue)
-                        }
-                    }
-                    Toggle("Filter by date", isOn: $useDateRange)
-                    if useDateRange {
-                        DatePicker("From", selection: $startDate, in: ...endDate, displayedComponents: .date)
-                        DatePicker("Through", selection: $endDate, in: startDate..., displayedComponents: .date)
-                    }
-                }
-                Section("Messages") {
-                    if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("Enter text to search local messages.")
-                            .foregroundStyle(.secondary)
-                    } else if results.isEmpty {
-                        Text("No matching messages")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(results) { result in
-                            NavigationLink {
-                                ConversationView(id: result.conversationID, initialMessageID: result.id)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(result.conversationName).font(.headline)
-                                    Text(result.text).lineLimit(3)
-                                    Text(result.timestamp.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                if let loc = msg.location {
+                    Button { selectedLocation = loc } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Image(systemName: "mappin.circle.fill").foregroundStyle(msg.outgoing ? .white : .teal)
+                                Text(loc.label).font(.subheadline.bold())
                             }
+                            Text(loc.toLocationPin().shortCoordinates())
+                                .font(.caption2.monospaced())
+                                .opacity(0.85)
+                            Text("Tap to open map")
+                                .font(.caption2)
+                                .underline()
                         }
+                        .padding(10)
+                        .background(msg.outgoing ? Color.teal : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(msg.outgoing ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text(msg.text)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(msg.outgoing ? Color.teal : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(msg.outgoing ? .white : .primary)
+                }
+
+                HStack(spacing: 4) {
+                    Text(msg.timestamp, style: .time)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if msg.outgoing {
+                        Text(statusBadge(for: msg))
+                            .font(.caption2)
+                            .foregroundStyle(msg.readStatus == .read ? .teal : (msg.readStatus == .failed ? .red : .secondary))
                     }
                 }
             }
-            .navigationTitle("Message Search")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "Search message text")
+            .contextMenu {
+                if let loc = msg.location {
+                    Button("Copy coordinates") {
+                        UIPasteboard.general.string = loc.toLocationPin().shortCoordinates()
+                    }
+                } else {
+                    Button("Copy text") {
+                        UIPasteboard.general.string = msg.text
+                    }
+                }
+                if msg.outgoing && msg.readStatus != .read {
+                    Button("Simulate read receipt") {
+                        store.simulateReadReceipt(for: msg.id, in: id)
+                    }
+                }
+                Button("Delete for me", role: .destructive) {
+                    messageToDelete = msg.id
+                    showingDeleteConfirmation = true
+                }
+            }
+            if !msg.outgoing { Spacer(minLength: 48) }
+        }
+    }
+
+    private func statusBadge(for msg: DemoMessage) -> String {
+        switch msg.readStatus {
+        case .read: return "✓✓ Read"
+        case .delivered: return "✓✓ \(msg.deliveryLabel ?? "Delivered")"
+        case .sent: return "✓ \(msg.deliveryLabel ?? "Sent")"
+        case .failed: return "⚠ \(msg.deliveryLabel ?? "Failed")"
+        default: return msg.deliveryLabel ?? "…"
         }
     }
 }
 
-struct ParticipantProfileView: View {
-    let conversation: Conversation
-
-    var body: some View {
-        Form {
-            Section {
-                VStack(spacing: 12) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 76))
-                        .foregroundStyle(.teal)
-                        .accessibilityHidden(true)
-                    Text(conversation.name)
-                        .font(.title2.bold())
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            }
-            Section("Details") {
-                LabeledContent("Status", value: conversation.profileStatus.isEmpty
-                    ? "No status set" : conversation.profileStatus)
-            }
-        }
-        .navigationTitle("Profile")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct PreferencesView: View {
-    @AppStorage("profileName") private var profileName = ""
-    @AppStorage("profileStatus") private var status = ""
-    @AppStorage("appearance") private var appearance = "System"
-    @State private var editedName = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Profile") {
-                    TextField("Display name", text: $editedName)
-                    Button("Save display name") {
-                        profileName = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        editedName = profileName
-                    }
-                    .disabled(editedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              editedName.trimmingCharacters(in: .whitespacesAndNewlines) == profileName)
-                    TextField("Status", text: $status)
-                }
-                Section("Appearance") {
-                    Picker("Theme", selection: $appearance) {
-                        Text("System").tag("System")
-                        Text("Light").tag("Light")
-                        Text("Dark").tag("Dark")
-                    }
-                }
-                Section("Notifications") {
-                    NavigationLink("Notification preferences") {
-                        NotificationPreferencesView()
-                    }
-                }
-                Section("About") {
-                    LabeledContent("Version", value: "UI prototype")
-                }
-            }
-            .navigationTitle("Settings")
-            .onAppear { editedName = profileName }
-        }
-    }
-}
-
-struct NotificationPreferencesView: View {
-    @AppStorage("notificationsEnabled") private var enabled = false
-    @AppStorage("notificationSound") private var sound = true
-    @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var authorization: UNAuthorizationStatus = .notDetermined
-    @State private var requesting = false
-    @State private var feedback = ""
-
-    private var authorized: Bool {
-        authorization == .authorized || authorization == .provisional || authorization == .ephemeral
-    }
-
-    var body: some View {
-        Form {
-            Section("Preferences") {
-                Toggle("Enable notifications", isOn: Binding(
-                    get: { enabled },
-                    set: { value in
-                        if value {
-                            Task { await enableNotifications() }
-                        } else {
-                            enabled = false
-                            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["meshlink-test"])
-                            feedback = "Notifications disabled in the prototype."
-                        }
-                    }
-                ))
-                .disabled(requesting)
-                Toggle("Play sound", isOn: $sound)
-                    .disabled(!enabled)
-                LabeledContent("System permission", value: permissionLabel)
-                if authorization == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
-                    Button("Open iOS Settings") { openURL(url) }
-                }
-            }
-            Section("Test") {
-                Button("Schedule test notification") {
-                    Task { await scheduleTest() }
-                }
-                .disabled(!enabled || !authorized)
-                Text("The test appears in about five seconds. You can leave the app to check the banner.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                if !feedback.isEmpty {
-                    Text(feedback).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .navigationTitle("Notifications")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await refreshPermission() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await refreshPermission() } }
-        }
-    }
-
-    private var permissionLabel: String {
-        switch authorization {
-        case .authorized: return "Allowed"
-        case .denied: return "Denied"
-        case .notDetermined: return "Not requested"
-        case .provisional: return "Provisional"
-        case .ephemeral: return "Temporary"
-        @unknown default: return "Unknown"
-        }
-    }
-
-    @MainActor private func refreshPermission() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        authorization = settings.authorizationStatus
-        if !authorized { enabled = false }
-    }
-
-    @MainActor private func enableNotifications() async {
-        requesting = true
-        defer { requesting = false }
-        do {
-            let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-            enabled = granted
-            feedback = granted ? "Notifications enabled." : "Permission was not granted."
-        } catch {
-            enabled = false
-            feedback = "Could not request notification permission."
-        }
-        await refreshPermission()
-    }
-
-    @MainActor private func scheduleTest() async {
-        let center = UNUserNotificationCenter.current()
-        await refreshPermission()
-        guard enabled && authorized else {
-            feedback = "Notifications are unavailable."
-            return
-        }
-        let content = UNMutableNotificationContent()
-        content.title = "MeshLink test"
-        content.body = "Your local notification is working."
-        if sound { content.sound = .default }
-        let request = UNNotificationRequest(
-            identifier: "meshlink-test", content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
-        )
-        do {
-            try await center.add(request)
-            feedback = "Test notification scheduled."
-        } catch {
-            feedback = "Could not schedule the test notification."
-        }
-    }
-}
+// MARK: - NearbyView (BLE Control + Android Auto-Connect + QR Pairing + Diagnostics)
 
 struct NearbyView: View {
     @EnvironmentObject private var store: DemoStore
@@ -1158,36 +602,49 @@ struct NearbyView: View {
     @AppStorage("profileName") private var profileName = ""
     @AppStorage("profileStatus") private var profileStatus = ""
     @State private var selectedChatID: UUID?
+    @State private var showingPairing = false
+    @State private var showingDiagnostics = false
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Mesh Control") {
+                Section("Mesh Control (Android ↔ iOS TLS 1.2)") {
                     Toggle("Enable BLE Mesh", isOn: Binding(
                         get: { mesh.isRunning },
                         set: { enabled in
-                            mesh.updateProfile(name: profileName, status: profileStatus)
+                            store.syncLocalProfile(name: profileName, about: profileStatus)
                             enabled ? mesh.start() : mesh.stop()
                         }
                     ))
                     LabeledContent("Status", value: mesh.bluetoothStatusText)
-                    LabeledContent("Node ID", value: String(mesh.localNodeId.prefix(8)))
+                    LabeledContent("Mesh ID", value: store.localNodeID())
+                }
+
+                Section("Security & Diagnostics") {
+                    Button { showingPairing = true } label: {
+                        Label("Pair & Verify Devices (QR)", systemImage: "qrcode.viewfinder")
+                    }
+                    Button { showingDiagnostics = true } label: {
+                        Label("AODV Routes & BLE Logs (\(store.activeRoutes.count) routes)", systemImage: "network")
+                    }
                 }
 
                 Section("Connected Peers (\(mesh.connectedPeers.count))") {
                     if mesh.connectedPeers.isEmpty {
-                        Text("No connected peers yet.")
-                            .foregroundStyle(.secondary)
+                        Text("No connected peers yet.").foregroundStyle(.secondary)
                     }
                     ForEach(mesh.connectedPeers) { peer in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(peer.displayName).font(.headline)
-                                if !peer.status.isEmpty {
-                                    Text(peer.status)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    Text(peer.displayName).font(.headline)
+                                    if store.verifiedPeers.contains(where: { $0.id == peer.id }) {
+                                        Image(systemName: "checkmark.seal.fill").font(.caption).foregroundStyle(.green)
+                                    }
                                 }
+                                Text("\(peer.id) · TLS 1.2")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button("Chat") {
@@ -1206,42 +663,25 @@ struct NearbyView: View {
 
                 Section("Discovered Nearby (\(mesh.discoveredPeers.count))") {
                     if mesh.discoveredPeers.isEmpty {
-                        Text(mesh.isRunning ? "Scanning for nearby MeshLink iPhones..." : "Turn on BLE Mesh to scan.")
+                        Text(mesh.isRunning ? "Scanning for MeshLink Android & iOS peers..." : "Turn on BLE Mesh to scan.")
                             .foregroundStyle(.secondary)
                     }
                     ForEach(mesh.discoveredPeers) { peer in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(peer.name)
-                                Text("RSSI \(peer.rssi) dBm")
+                                Text(peer.tokenHex != nil ? "Android token \(peer.tokenHex!.prefix(8)) · \(peer.rssi) dBm" : "RSSI \(peer.rssi) dBm")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             if peer.isConnected {
-                                Text("Connected")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
+                                Text("Connected").font(.caption).foregroundStyle(.green)
                             } else {
-                                Button("Connect") {
-                                    mesh.connect(to: peer)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                Button("Connect") { mesh.connect(to: peer) }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                             }
-                        }
-                    }
-                }
-
-                Section("BLE Log") {
-                    if mesh.logs.isEmpty {
-                        Text("No events yet.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(Array(mesh.logs.prefix(25).enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.caption2.monospaced())
-                                .textSelection(.enabled)
                         }
                     }
                 }
@@ -1250,12 +690,767 @@ struct NearbyView: View {
             .navigationDestination(item: $selectedChatID) { id in
                 ConversationView(id: id)
             }
+            .sheet(isPresented: $showingPairing) { PairingSheetView() }
+            .sheet(isPresented: $showingDiagnostics) { DiagnosticsView() }
             .onChange(of: profileName) { _, newValue in
-                mesh.updateProfile(name: newValue, status: profileStatus)
+                store.syncLocalProfile(name: newValue, about: profileStatus)
             }
             .onChange(of: profileStatus) { _, newValue in
-                mesh.updateProfile(name: profileName, status: newValue)
+                store.syncLocalProfile(name: profileName, about: newValue)
             }
+        }
+    }
+}
+
+// MARK: - PairingSheetView (QR Card + Camera Scanner + Paste + Verified Peers)
+
+struct PairingSheetView: View {
+    @EnvironmentObject private var store: DemoStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingScanner = false
+    @State private var pastedPayload = ""
+    @State private var feedback: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("My Pairing Card") {
+                    if let payload = store.ownQrPayload(),
+                       let img = PairingQr.generateImage(for: payload) {
+                        HStack {
+                            Spacer()
+                            Image(uiImage: img)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 220, height: 220)
+                                .padding(8)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+                            Spacer()
+                        }
+                        if let card = store.ownPeerCard() {
+                            Text("Fingerprint:\n\(card.fingerprint())")
+                                .font(.caption2.monospaced())
+                                .textSelection(.enabled)
+                        }
+                        Button("Copy Pairing Payload") {
+                            UIPasteboard.general.string = payload
+                            feedback = "Copied compact pairing card."
+                        }
+                    }
+                }
+
+                Section("Verify a Peer") {
+                    Button { showingScanner = true } label: {
+                        Label("Scan Peer QR Code", systemImage: "camera.viewfinder")
+                    }
+                    TextField("Or paste ML2Z:/ML2B:/JSON card", text: $pastedPayload)
+                        .font(.caption.monospaced())
+                        .autocorrectionDisabled()
+                    Button("Verify & Trust Pasted Card") {
+                        do {
+                            let card = try store.pairAndTrust(rawPayload: pastedPayload)
+                            feedback = "Verified \(card.name) (\(card.id))!"
+                            pastedPayload = ""
+                        } catch {
+                            feedback = "Error: \(error.localizedDescription)"
+                        }
+                    }
+                    .disabled(pastedPayload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if let feedback {
+                        Text(feedback).font(.caption).foregroundStyle(feedback.hasPrefix("Error") ? .red : .green)
+                    }
+                }
+
+                Section("Verified Peers (\(store.verifiedPeers.count))") {
+                    if store.verifiedPeers.isEmpty {
+                        Text("No verified peers yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.verifiedPeers) { card in
+                        NavigationLink {
+                            ContactProfileView(peerId: card.id, fallbackName: card.name)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(card.name).font(.headline)
+                                Text(card.id).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Pair & Verify")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showingScanner) {
+                NavigationStack {
+                    QrScannerRepresentable { scanned in
+                        showingScanner = false
+                        do {
+                            let card = try store.pairAndTrust(rawPayload: scanned)
+                            feedback = "Verified \(card.name) (\(card.id))!"
+                        } catch {
+                            feedback = "Error: \(error.localizedDescription)"
+                        }
+                    }
+                    .ignoresSafeArea()
+                    .navigationTitle("Scan QR")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showingScanner = false }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - ContactProfileView
+
+struct ContactProfileView: View {
+    @EnvironmentObject private var store: DemoStore
+    let peerId: String
+    let fallbackName: String
+
+    private var card: PeerCard? { store.identity.linkCard(peerId) }
+    private var isVerified: Bool { store.verifiedPeers.contains { $0.id == peerId } }
+    private var isBlocked: Bool { store.blockedIds.contains(peerId) }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    Circle()
+                        .fill(Color.teal.opacity(0.2))
+                        .frame(width: 56, height: 56)
+                        .overlay(Image(systemName: "person.fill").font(.title2).foregroundStyle(.teal))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(card?.name ?? fallbackName).font(.title3.bold())
+                            if isVerified { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green) }
+                        }
+                        Text(peerId).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let card {
+                Section("Identity Fingerprint (SHA-256)") {
+                    Text(card.fingerprint())
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                    Button("Copy Fingerprint") {
+                        UIPasteboard.general.string = card.fingerprint()
+                    }
+                }
+                Section("Trust Controls") {
+                    if isVerified {
+                        Button("Remove Verified Pin", role: .destructive) {
+                            store.forgetTrust(peerId: peerId)
+                        }
+                    } else {
+                        Button("Mark Identity as Verified") {
+                            try? store.trust(card: card)
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Button(isBlocked ? "Unblock Participant" : "Block Participant", role: isBlocked ? .none : .destructive) {
+                    store.setBlocked(peerId: peerId, blocked: !isBlocked)
+                }
+            }
+        }
+        .navigationTitle("Contact Profile")
+    }
+}
+
+// MARK: - DiagnosticsView (AODV Routes + Filtered BLE/TLS/CRC Logs)
+
+struct DiagnosticsView: View {
+    @EnvironmentObject private var store: DemoStore
+    @EnvironmentObject private var mesh: CoreBluetoothTransport
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedLevel: String = "ALL"
+
+    private var filteredLogs: [MeshLogEntry] {
+        if selectedLevel == "ALL" { return mesh.logEntries }
+        return mesh.logEntries.filter { $0.level.rawValue == selectedLevel }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("AODV Route Table (\(store.activeRoutes.count))") {
+                    if store.activeRoutes.isEmpty {
+                        Text("No routes installed yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(store.activeRoutes) { route in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(route.destination).font(.caption.bold())
+                                Spacer()
+                                Text(route.valid ? "ACTIVE" : "STALE")
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(route.valid ? .green : .orange)
+                            }
+                            Text("via \(route.nextHop) · \(route.hops) hop(s) · seq \(route.sequence)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section("Event Logs") {
+                    Picker("Severity", selection: $selectedLevel) {
+                        Text("ALL").tag("ALL")
+                        Text("SUCCESS").tag("SUCCESS")
+                        Text("INFO").tag("INFO")
+                        Text("WARN").tag("WARN")
+                        Text("ERROR").tag("ERROR")
+                    }
+                    .pickerStyle(.segmented)
+
+                    ForEach(filteredLogs.prefix(120)) { entry in
+                        Text(entry.formatted)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(color(for: entry.level))
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .navigationTitle("Mesh Diagnostics")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func color(for level: MeshLogEntry.Level) -> Color {
+        switch level {
+        case .success: return .green
+        case .warning: return .orange
+        case .error: return .red
+        case .info: return .primary
+        }
+    }
+}
+
+// MARK: - GroupMembersView (Dynamic Signed Roster Management)
+
+struct GroupMembersView: View {
+    @EnvironmentObject private var store: DemoStore
+    @Environment(\.dismiss) private var dismiss
+    let conversationID: UUID
+    @State private var errorMsg: String?
+
+    private var convo: Conversation? { store.conversations.first { $0.id == conversationID } }
+    private var groupChat: GroupChat? {
+        guard let gid = convo?.groupID else { return nil }
+        return store.groupChats.first { $0.id == gid }
+    }
+    private var isCreator: Bool { groupChat?.creator == store.localNodeID() }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let chat = groupChat {
+                    Section("Members (v\(chat.version), \(chat.members.count)/\(GroupChat.maxMembers))") {
+                        ForEach(chat.members, id: \.profile.card.id) { sp in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(sp.profile.card.name)
+                                    Text(sp.profile.card.id == chat.creator ? "Creator" : sp.profile.card.id)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if isCreator && sp.profile.card.id != chat.creator {
+                                    Button("Remove", role: .destructive) {
+                                        let next = chat.members.filter { $0.profile.card.id != sp.profile.card.id }
+                                        do { try store.updateGroupMembers(groupID: chat.id, newMemberProfiles: next) }
+                                        catch { errorMsg = error.localizedDescription }
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+
+                    if isCreator && chat.members.count < GroupChat.maxMembers {
+                        Section("Add Member") {
+                            let existingIds = Set(chat.members.map { $0.profile.card.id })
+                            let available = store.knownProfiles.filter { !existingIds.contains($0.profile.card.id) }
+                            if available.isEmpty {
+                                Text("No additional discovered peers.").font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(available, id: \.profile.card.id) { sp in
+                                Button("Add \(sp.profile.card.name)") {
+                                    do { try store.updateGroupMembers(groupID: chat.id, newMemberProfiles: chat.members + [sp]) }
+                                    catch { errorMsg = error.localizedDescription }
+                                }
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button("Leave Group", role: .destructive) {
+                            store.leaveDynamicGroup(groupID: chat.id)
+                            dismiss()
+                        }
+                    }
+                } else {
+                    Text("Local group metadata only.").foregroundStyle(.secondary)
+                }
+                if let errorMsg {
+                    Text(errorMsg).font(.caption).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Group Members")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+
+// MARK: - ChannelDetailsView
+
+struct ChannelDetailsView: View {
+    @EnvironmentObject private var store: DemoStore
+    @Environment(\.dismiss) private var dismiss
+    let conversationID: UUID
+    @State private var name = ""
+    @State private var description = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Details") {
+                    TextField("Channel name", text: $name)
+                    TextField("Description", text: $description)
+                }
+                if let convo = store.conversations.first(where: { $0.id == conversationID }) {
+                    Section("Encryption") {
+                        LabeledContent("Mode", value: convo.isProtectedChannel ? "AES-256-GCM (passphrase)" : "Open signed broadcast")
+                        LabeledContent("Topic ID", value: ChannelCodec.topicId(name: convo.name, passphrase: convo.channelPassphrase ?? ""))
+                    }
+                }
+            }
+            .navigationTitle("Channel Info")
+            .onAppear {
+                if let c = store.conversations.first(where: { $0.id == conversationID }) {
+                    name = c.name
+                    description = c.channelDescription ?? ""
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        store.updateChannel(conversationID, name: name, description: description)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - LocationComposerView & LocationMapView
+
+struct LocationComposerView: View {
+    @Environment(\.dismiss) private var dismiss
+    var onSend: (DemoLocation) -> Void
+
+    @State private var label = ""
+    @State private var latText = ""
+    @State private var lonText = ""
+    @StateObject private var locator = OneShotLocator()
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("GPS Pin (< 96-byte RFC 5870 geo: URI)") {
+                    TextField("Label (optional)", text: $label)
+                    TextField("Latitude (-90 to 90)", text: $latText).keyboardType(.decimalPad)
+                    TextField("Longitude (-180 to 180)", text: $lonText).keyboardType(.decimalPad)
+                }
+                Section {
+                    Button("Use current location") {
+                        locator.request { coord, acc in
+                            latText = String(format: "%.6f", coord.latitude)
+                            lonText = String(format: "%.6f", coord.longitude)
+                            if let acc { label = label.isEmpty ? "Current location (±\(Int(acc))m)" : label }
+                        }
+                    }
+                    if let err = locator.errorText {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Share GPS Pin")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        if let lat = Double(latText), let lon = Double(lonText) {
+                            let loc = DemoLocation(label: label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Shared pin" : label, latitude: lat, longitude: lon)
+                            if loc.isValid { onSend(loc); dismiss() }
+                        }
+                    }
+                    .disabled((Double(latText).map { (-90...90).contains($0) } ?? false) == false || (Double(lonText).map { (-180...180).contains($0) } ?? false) == false)
+                }
+            }
+        }
+    }
+}
+
+final class OneShotLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var errorText: String?
+    private let manager = CLLocationManager()
+    private var callback: ((CLLocationCoordinate2D, CLLocationAccuracy?) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+    }
+
+    func request(_ cb: @escaping (CLLocationCoordinate2D, CLLocationAccuracy?) -> Void) {
+        callback = cb
+        errorText = nil
+        manager.requestWhenInUseAuthorization()
+        manager.requestLocation()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.first else { return }
+        callback?(loc.coordinate, loc.horizontalAccuracy > 0 ? loc.horizontalAccuracy : nil)
+        callback = nil
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        errorText = error.localizedDescription
+    }
+}
+
+struct LocationMapView: View {
+    @Environment(\.dismiss) private var dismiss
+    let location: DemoLocation
+
+    var body: some View {
+        NavigationStack {
+            Map(initialPosition: .region(MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude),
+                span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)
+            ))) {
+                Marker(location.label, coordinate: CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude))
+            }
+            .navigationTitle(location.label)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Open in Maps") {
+                        let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)))
+                        item.name = location.label
+                        item.openInMaps()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - DictationView (Strictly on-device speech + live waveform)
+
+struct DictationView: View {
+    @Environment(\.dismiss) private var dismiss
+    var onUseText: (String) -> Void
+    @StateObject private var recognizer = OfflineDictationController()
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Text(recognizer.transcript.isEmpty ? "Tap Start listening to dictate offline." : recognizer.transcript)
+                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+                    .padding()
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+
+                HStack(spacing: 4) {
+                    ForEach(0..<16, id: \.self) { i in
+                        let height = max(6, CGFloat(recognizer.level) * 60 * CGFloat((sin(Double(i) + recognizer.phase) + 1.4) / 2.4))
+                        Capsule()
+                            .fill(Color.teal)
+                            .frame(width: 6, height: recognizer.isListening ? height : 6)
+                            .animation(.easeOut(duration: 0.1), value: recognizer.level)
+                    }
+                }
+                .frame(height: 64)
+
+                if let err = recognizer.errorText {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+
+                Button(recognizer.isListening ? "Stop listening" : "Start listening") {
+                    recognizer.isListening ? recognizer.stop() : recognizer.start()
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("Offline Dictation")
+            .onDisappear { recognizer.stop() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Use text") {
+                        onUseText(recognizer.transcript)
+                        dismiss()
+                    }
+                    .disabled(recognizer.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+final class OfflineDictationController: ObservableObject {
+    @Published var transcript = ""
+    @Published var isListening = false
+    @Published var level: Float = 0
+    @Published var phase: Double = 0
+    @Published var errorText: String?
+
+    private let audioEngine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+
+    func start() {
+        errorText = nil
+        SFSpeechRecognizer.requestAuthorization { [weak self] auth in
+            DispatchQueue.main.async {
+                guard let self, auth == .authorized else {
+                    self?.errorText = "Speech recognition permission denied."
+                    return
+                }
+                guard let sr = SFSpeechRecognizer(), sr.supportsOnDeviceRecognition else {
+                    self.errorText = "On-device speech recognition is unavailable for this device/language."
+                    return
+                }
+                let req = SFSpeechAudioBufferRecognitionRequest()
+                req.requiresOnDeviceRecognition = true
+                req.shouldReportPartialResults = true
+                self.request = req
+                let input = self.audioEngine.inputNode
+                let format = input.outputFormat(forBus: 0)
+                input.removeTap(onBus: 0)
+                input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
+                    req.append(buf)
+                    if let ch = buf.floatChannelData?[0] {
+                        let count = Int(buf.frameLength)
+                        var sum: Float = 0
+                        for i in 0..<count { sum += ch[i] * ch[i] }
+                        let rms = sqrt(sum / max(1, Float(count)))
+                        DispatchQueue.main.async {
+                            self?.level = min(1.0, rms * 12.0)
+                            self?.phase += 0.35
+                        }
+                    }
+                }
+                self.audioEngine.prepare()
+                do {
+                    try self.audioEngine.start()
+                    self.isListening = true
+                    self.task = sr.recognitionTask(with: req) { [weak self] res, err in
+                        if let res {
+                            DispatchQueue.main.async { self?.transcript = res.bestTranscription.formattedString }
+                        }
+                        if err != nil {
+                            DispatchQueue.main.async { self?.stop() }
+                        }
+                    }
+                } catch {
+                    self.errorText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func stop() {
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        isListening = false
+        level = 0
+    }
+}
+
+// MARK: - MessageSearchView (Scope + Date Filters)
+
+struct MessageSearchView: View {
+    @EnvironmentObject private var store: DemoStore
+    @State private var query = ""
+    @State private var scope: String = "All"
+    @State private var daysFilter: Int = 0
+
+    private var results: [MessageSearchResult] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cutoff: Date? = daysFilter > 0 ? Calendar.current.date(byAdding: .day, value: -daysFilter, to: Date()) : nil
+        var out: [MessageSearchResult] = []
+        for c in store.conversations {
+            if scope != "All" && c.kind.rawValue != scope { continue }
+            for m in c.messages {
+                if let cutoff, m.timestamp < cutoff { continue }
+                let hay = (m.text + " " + (m.location?.label ?? "") + " " + c.name).lowercased()
+                if q.isEmpty || hay.contains(q) {
+                    out.append(MessageSearchResult(id: m.id, conversationID: c.id, conversationName: c.name, kind: c.kind, text: m.text, timestamp: m.timestamp))
+                }
+            }
+        }
+        return out.sorted { $0.timestamp > $1.timestamp }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Scope", selection: $scope) {
+                    Text("All").tag("All")
+                    ForEach(ConversationKind.allCases, id: \.rawValue) { k in Text(k.rawValue).tag(k.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Date", selection: $daysFilter) {
+                    Text("Any time").tag(0)
+                    Text("Last 24h").tag(1)
+                    Text("Last 7d").tag(7)
+                    Text("Last 30d").tag(30)
+                }
+            }
+            Section("Results (\(results.count))") {
+                ForEach(results) { r in
+                    NavigationLink {
+                        ConversationView(id: r.conversationID)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(r.conversationName).font(.headline)
+                                Spacer()
+                                Text(r.timestamp, style: .date).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Text(r.text).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "Search messages, channels & pins")
+        .navigationTitle("Search History")
+    }
+}
+
+// MARK: - PreferencesView
+
+struct PreferencesView: View {
+    @EnvironmentObject private var store: DemoStore
+    @AppStorage("profileName") private var profileName = ""
+    @AppStorage("profileStatus") private var profileStatus = ""
+    @AppStorage("appearance") private var appearance = "System"
+    @AppStorage("readReceiptsEnabled") private var readReceiptsEnabled = true
+    @State private var showingPairing = false
+    @State private var showingDiagnostics = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Profile") {
+                    TextField("Display name", text: $profileName)
+                    TextField("About / status", text: $profileStatus)
+                    LabeledContent("Mesh ID", value: store.localNodeID())
+                }
+
+                Section("Appearance") {
+                    Picker("Theme", selection: $appearance) {
+                        Text("System").tag("System")
+                        Text("Light").tag("Light")
+                        Text("Dark").tag("Dark")
+                    }
+                }
+
+                Section("Privacy & Receipts") {
+                    Toggle("Send read receipts", isOn: $readReceiptsEnabled)
+                    Button { showingPairing = true } label: {
+                        Label("QR Pairing & Fingerprints", systemImage: "qrcode")
+                    }
+                }
+
+                Section("Emergency Mesh & Notifications") {
+                    LabeledContent("Background BLE", value: "central + peripheral")
+                    NavigationLink("Notification preferences") {
+                        NotificationPreferencesView()
+                    }
+                    Button { showingDiagnostics = true } label: {
+                        Label("AODV Routes & Logs", systemImage: "waveform.path.ecg")
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .sheet(isPresented: $showingPairing) { PairingSheetView() }
+            .sheet(isPresented: $showingDiagnostics) { DiagnosticsView() }
+            .onChange(of: profileName) { _, newValue in
+                store.syncLocalProfile(name: newValue, about: profileStatus)
+            }
+            .onChange(of: profileStatus) { _, newValue in
+                store.syncLocalProfile(name: profileName, about: newValue)
+            }
+        }
+    }
+}
+
+struct NotificationPreferencesView: View {
+    @AppStorage("notificationsEnabled") private var enabled = false
+    @AppStorage("notificationSound") private var sound = true
+    @State private var feedback = ""
+
+    var body: some View {
+        Form {
+            Toggle("Enable local notifications", isOn: $enabled)
+            Toggle("Play sound", isOn: $sound)
+            Button("Schedule 5s test notification") {
+                Task { await scheduleTest() }
+            }
+            if !feedback.isEmpty {
+                Text(feedback).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Notifications")
+    }
+
+    private func scheduleTest() async {
+        let center = UNUserNotificationCenter.current()
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        let content = UNMutableNotificationContent()
+        content.title = "MeshLink test"
+        content.body = "Your local notification is working."
+        if sound { content.sound = .default }
+        let req = UNNotificationRequest(
+            identifier: "meshlink-test",
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
+        )
+        do {
+            try await center.add(req)
+            feedback = "Test notification scheduled."
+        } catch {
+            feedback = "Could not schedule test notification."
         }
     }
 }

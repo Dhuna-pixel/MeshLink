@@ -4,24 +4,59 @@
     classes = {};
     objectVersion = 56;
     objects = {
-        A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000011; };
-        A00000000000000000000002 = {isa = PBXBuildFile; fileRef = A00000000000000000000012; };
-        A00000000000000000000003 = {isa = PBXBuildFile; fileRef = A00000000000000000000013; };
-        A00000000000000000000004 = {isa = PBXBuildFile; fileRef = A00000000000000000000015; };
-        A00000000000000000000005 = {isa = PBXBuildFile; fileRef = A00000000000000000000016; };
-        A00000000000000000000006 = {isa = PBXBuildFile; fileRef = A00000000000000000000017; };
-        A00000000000000000000007 = {isa = PBXBuildFile; fileRef = A00000000000000000000018; };
-        A00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshLinkApp.swift; sourceTree = "<group>"; };
-        A00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-        A00000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+        A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000101; };
+        A00000000000000000000002 = {isa = PBXBuildFile; fileRef = A00000000000000000000102; };
+        A00000000000000000000003 = {isa = PBXBuildFile; fileRef = A00000000000000000000103; };
+        A00000000000000000000004 = {isa = PBXBuildFile; fileRef = A00000000000000000000104; };
+        A00000000000000000000005 = {isa = PBXBuildFile; fileRef = A00000000000000000000105; };
+        A00000000000000000000006 = {isa = PBXBuildFile; fileRef = A00000000000000000000106; };
+        A00000000000000000000007 = {isa = PBXBuildFile; fileRef = A00000000000000000000107; };
+        A00000000000000000000008 = {isa = PBXBuildFile; fileRef = A00000000000000000000108; };
+        A00000000000000000000009 = {isa = PBXBuildFile; fileRef = A00000000000000000000109; };
+        A0000000000000000000000A = {isa = PBXBuildFile; fileRef = A0000000000000000000010A; };
+        A0000000000000000000000B = {isa = PBXBuildFile; fileRef = A0000000000000000000010B; };
+        A0000000000000000000000C = {isa = PBXBuildFile; fileRef = A0000000000000000000010C; };
+        A0000000000000000000000D = {isa = PBXBuildFile; fileRef = A0000000000000000000010D; };
+        A0000000000000000000000E = {isa = PBXBuildFile; fileRef = A0000000000000000000010E; };
+        A0000000000000000000000F = {isa = PBXBuildFile; fileRef = A0000000000000000000010F; };
+        A00000000000000000000101 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshLinkApp.swift; sourceTree = "<group>"; };
+        A00000000000000000000102 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+        A00000000000000000000103 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+        A00000000000000000000104 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanonicalJson.swift; sourceTree = "<group>"; };
+        A00000000000000000000105 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshLinkFrame.swift; sourceTree = "<group>"; };
+        A00000000000000000000106 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshPacket.swift; sourceTree = "<group>"; };
+        A00000000000000000000107 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Asn1Der.swift; sourceTree = "<group>"; };
+        A00000000000000000000108 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EncryptedVault.swift; sourceTree = "<group>"; };
+        A00000000000000000000109 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Identity.swift; sourceTree = "<group>"; };
+        A0000000000000000000010A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChat.swift; sourceTree = "<group>"; };
+        A0000000000000000000010B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshChannel.swift; sourceTree = "<group>"; };
+        A0000000000000000000010C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingQr.swift; sourceTree = "<group>"; };
+        A0000000000000000000010D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureTransportTlsPipe.swift; sourceTree = "<group>"; };
+        A0000000000000000000010E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AodvEngine.swift; sourceTree = "<group>"; };
+        A0000000000000000000010F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBluetoothTransport.swift; sourceTree = "<group>"; };
+        A00000000000000000000110 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
         A00000000000000000000014 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = MeshLink.app; sourceTree = BUILT_PRODUCTS_DIR; };
-        A00000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshPacket.swift; sourceTree = "<group>"; };
-        A00000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleFraming.swift; sourceTree = "<group>"; };
-        A00000000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutingEngine.swift; sourceTree = "<group>"; };
-        A00000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBluetoothTransport.swift; sourceTree = "<group>"; };
         A00000000000000000000020 = {
             isa = PBXGroup;
-            children = (A00000000000000000000011, A00000000000000000000012, A00000000000000000000013, A00000000000000000000015, A00000000000000000000016, A00000000000000000000017, A00000000000000000000018, A00000000000000000000021);
+            children = (
+                A00000000000000000000101,
+                A00000000000000000000102,
+                A00000000000000000000103,
+                A00000000000000000000104,
+                A00000000000000000000105,
+                A00000000000000000000106,
+                A00000000000000000000107,
+                A00000000000000000000108,
+                A00000000000000000000109,
+                A0000000000000000000010A,
+                A0000000000000000000010B,
+                A0000000000000000000010C,
+                A0000000000000000000010D,
+                A0000000000000000000010E,
+                A0000000000000000000010F,
+                A00000000000000000000110,
+                A00000000000000000000021
+            );
             sourceTree = "<group>";
         };
         A00000000000000000000021 = {
@@ -33,7 +68,23 @@
         A00000000000000000000030 = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (A00000000000000000000001, A00000000000000000000002, A00000000000000000000003, A00000000000000000000004, A00000000000000000000005, A00000000000000000000006, A00000000000000000000007);
+            files = (
+                A00000000000000000000001,
+                A00000000000000000000002,
+                A00000000000000000000003,
+                A00000000000000000000004,
+                A00000000000000000000005,
+                A00000000000000000000006,
+                A00000000000000000000007,
+                A00000000000000000000008,
+                A00000000000000000000009,
+                A0000000000000000000000A,
+                A0000000000000000000000B,
+                A0000000000000000000000C,
+                A0000000000000000000000D,
+                A0000000000000000000000E,
+                A0000000000000000000000F
+            );
             runOnlyForDeploymentPostprocessing = 0;
         };
         A00000000000000000000031 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -72,9 +123,12 @@
             buildSettings = {
                 CODE_SIGN_STYLE = Automatic;
                 GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Info.plist;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
                 INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Use Bluetooth to discover nearby MeshLink devices and relay messages.";
-                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Use your location to fill in a pin for review.";
+                INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "Advertise MeshLink over Bluetooth Low Energy so nearby devices can connect.";
+                INFOPLIST_KEY_NSCameraUsageDescription = "Scan a peer's MeshLink QR pairing card offline.";
+                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Use your location to fill in a GPS pin for review.";
                 INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone to dictate a message draft.";
                 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech into a message draft on this device.";
                 INFOPLIST_KEY_CFBundleDisplayName = MeshLink;
@@ -90,9 +144,12 @@
             buildSettings = {
                 CODE_SIGN_STYLE = Automatic;
                 GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Info.plist;
                 INFOPLIST_KEY_UILaunchScreen_Generation = YES;
                 INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Use Bluetooth to discover nearby MeshLink devices and relay messages.";
-                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Use your location to fill in a pin for review.";
+                INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "Advertise MeshLink over Bluetooth Low Energy so nearby devices can connect.";
+                INFOPLIST_KEY_NSCameraUsageDescription = "Scan a peer's MeshLink QR pairing card offline.";
+                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Use your location to fill in a GPS pin for review.";
                 INFOPLIST_KEY_NSMicrophoneUsageDescription = "Use the microphone to dictate a message draft.";
                 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Convert speech into a message draft on this device.";
                 INFOPLIST_KEY_CFBundleDisplayName = MeshLink;
