@@ -1,0 +1,28 @@
+name: iOS Build Check
+
+on:
+  push:
+    branches: [ios]
+    paths:
+      - 'ios/StandaloneUI/**'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    branches: [ios]
+    paths:
+      - 'ios/StandaloneUI/**'
+      - '.github/workflows/ios-build.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build MeshLink iOS (Simulator, unsigned)
+        run: |
+          xcodebuild \
+            -project ios/StandaloneUI/MeshLink.xcodeproj \
+            -scheme MeshLink \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
