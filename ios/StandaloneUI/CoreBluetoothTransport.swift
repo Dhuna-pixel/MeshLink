@@ -39,9 +39,9 @@ struct MeshLogEntry: Identifiable, Equatable {
 ///                 -> SecureTransportTlsPipe (TLS 1.2 mTLS) -> BleHandshake v2 -> MessagePacket JSON
 @MainActor
 final class CoreBluetoothTransport: NSObject, ObservableObject {
-    static let serviceUUID = CBUUID(string: MeshProtocol.serviceUUIDString)
-    static let txCharUUID  = CBUUID(string: MeshProtocol.txCharUUIDString)
-    static let rxCharUUID  = CBUUID(string: MeshProtocol.rxCharUUIDString)
+    nonisolated static let serviceUUID = CBUUID(string: MeshProtocol.serviceUUIDString)
+    nonisolated static let txCharUUID  = CBUUID(string: MeshProtocol.txCharUUIDString)
+    nonisolated static let rxCharUUID  = CBUUID(string: MeshProtocol.rxCharUUIDString)
 
     @Published private(set) var isRunning = false
     @Published private(set) var isBluetoothOff = false

@@ -262,14 +262,6 @@ struct ConversationList: View {
             } message: {
                 Text("This leaves \(channelDeleteTarget?.name ?? "the channel") and removes its local messages.")
             }
-            .alert("Error", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) { errorMessage = nil }
-            } message: {
-                Text(errorMessage ?? "")
-            }
         }
     }
 
@@ -351,6 +343,14 @@ struct ConversationList: View {
                     }
                     .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .alert("Error", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
             }
         }
     }
@@ -909,7 +909,7 @@ struct DiagnosticsView: View {
                 Section("Event Logs") {
                     Picker("Severity", selection: $selectedLevel) {
                         Text("ALL").tag("ALL")
-                        Text("SUCCESS").tag("SUCCESS")
+                        Text("OK").tag("SUCCESS")
                         Text("INFO").tag("INFO")
                         Text("WARN").tag("WARN")
                         Text("ERROR").tag("ERROR")
@@ -1154,6 +1154,7 @@ struct LocationMapView: View {
                 Marker(location.label, coordinate: CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude))
             }
             .navigationTitle(location.label)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .bottomBar) {
@@ -1365,6 +1366,7 @@ struct PreferencesView: View {
     @AppStorage("profileStatus") private var profileStatus = ""
     @AppStorage("appearance") private var appearance = "System"
     @AppStorage("readReceiptsEnabled") private var readReceiptsEnabled = true
+    @State private var draftName = ""
     @State private var showingPairing = false
     @State private var showingDiagnostics = false
 
@@ -1372,7 +1374,14 @@ struct PreferencesView: View {
         NavigationStack {
             Form {
                 Section("Profile") {
-                    TextField("Display name", text: $profileName)
+                    TextField("Display name", text: $draftName)
+                    let cleanDraft = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanDraft.isEmpty && cleanDraft != profileName {
+                        Button("Save display name") {
+                            profileName = cleanDraft
+                            store.syncLocalProfile(name: cleanDraft, about: profileStatus)
+                        }
+                    }
                     TextField("About / status", text: $profileStatus)
                     LabeledContent("Mesh ID", value: store.localNodeID())
                 }
@@ -1403,6 +1412,7 @@ struct PreferencesView: View {
                 }
             }
             .navigationTitle("Settings")
+            .onAppear { draftName = profileName }
             .sheet(isPresented: $showingPairing) { PairingSheetView() }
             .sheet(isPresented: $showingDiagnostics) { DiagnosticsView() }
             .onChange(of: profileName) { _, newValue in

@@ -56,7 +56,7 @@ enum ChannelCodec {
         derived.withUnsafeMutableBytes { outPtr in
             salt.withUnsafeBytes { saltPtr in
                 passwordData.withUnsafeBytes { passPtr in
-                    CCKeyDerivationPBKDF(
+                    _ = CCKeyDerivationPBKDF(
                         CCPBKDFAlgorithm(kCCPBKDF2),
                         passPtr.bindMemory(to: Int8.self).baseAddress,
                         passwordData.count,
