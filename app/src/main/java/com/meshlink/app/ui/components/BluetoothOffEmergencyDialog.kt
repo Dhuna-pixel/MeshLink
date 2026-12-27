@@ -2,6 +2,7 @@ package com.meshlink.app.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material3.*
@@ -19,12 +20,21 @@ fun BluetoothOffEmergencyDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surface,
         icon = {
-            Icon(
-                imageVector = Icons.Default.BluetoothDisabled,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error
-            )
+            Surface(
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.BluetoothDisabled,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = androidx.compose.ui.Modifier.padding(12.dp)
+                )
+            }
         },
         title = { Text("Bluetooth is off — Left emergency mesh") },
         text = {

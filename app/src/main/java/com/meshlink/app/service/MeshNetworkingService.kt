@@ -83,11 +83,6 @@ class MeshNetworkingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            repository.markExplicitlyStopped(true)
-            shutdown()
-            return START_NOT_STICKY
-        }
         // Null intent means Android restarted a START_STICKY service after process kill.
         if (intent == null && !isAlwaysOn()) {
             shutdown()
@@ -147,7 +142,6 @@ class MeshNetworkingService : Service() {
 
     private fun notification(neighbors: Int, pausedForBluetooth: Boolean = false): Notification {
         val open = PendingIntent.getActivity(this, 40, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 41, Intent(this, MeshNetworkingService::class.java).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val enableBt = PendingIntent.getActivity(
             this,
             43,
@@ -179,7 +173,7 @@ class MeshNetworkingService : Service() {
         } else {
             builder.addAction(0, "Open MeshLink", open)
         }
-        return builder.addAction(0, "Stop Networking", stop).build()
+        return builder.build()
     }
 
     private fun shutdown() {
@@ -215,6 +209,5 @@ class MeshNetworkingService : Service() {
     companion object {
         private const val CHANNEL = "mesh_networking"
         private const val NOTIFICATION = 7041
-        private const val STOP = "com.meshlink.app.STOP_NETWORKING"
     }
 }

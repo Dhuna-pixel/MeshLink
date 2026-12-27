@@ -365,6 +365,15 @@ class MeshViewModel(
         refreshDestinations()
     }
 
+    fun refreshTrust() {
+        refreshDestinations()
+    }
+
+    fun onPeerRejected(peerId: String) {
+        repository.disconnectNeighbor(peerId)
+        refreshDestinations()
+    }
+
     fun messageEveryone() {
         _uiState.update { state ->
             val recent = (state.knownNodes + state.connectedNodes).map { it.nodeId }.toSet()

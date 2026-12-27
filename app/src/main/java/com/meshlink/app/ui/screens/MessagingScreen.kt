@@ -9,16 +9,24 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import java.util.Calendar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.meshlink.app.domain.models.MessagePacket
@@ -53,11 +61,28 @@ internal fun stamp(time: Long): String = DateFormat.getDateTimeInstance(DateForm
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatsScreen(state: MeshUiState, history: Map<String,List<MessagePacket>>, open: (String) -> Unit, newChat: () -> Unit, newGroup: () -> Unit = {}, openGroup: (String) -> Unit = {}) {
-    LazyColumn(contentPadding = PaddingValues(vertical = MeshSpace.medium)) {
-        item { FlowRow(Modifier.padding(horizontal = MeshSpace.medium), horizontalArrangement = Arrangement.spacedBy(MeshSpace.small)) {
-            FilledTonalButton(newChat) { Text("New conversation") }
-            TextButton(newGroup) { Text("New group") }
-        } }
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = MeshSpace.medium, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            FlowRow(
+                modifier = Modifier.padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(MeshSpace.small),
+                verticalArrangement = Arrangement.spacedBy(MeshSpace.small)
+            ) {
+                Button(onClick = newChat, shape = CircleShape) {
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New conversation")
+                }
+                OutlinedButton(onClick = newGroup, shape = CircleShape, border = meshGlassBorder(emphasized = true)) {
+                    Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New group")
+                }
+            }
+        }
         items(state.groups.filterNot { it.id in state.hiddenGroups }.sortedByDescending { group -> state.messages.firstOrNull { it.group?.chat?.id == group.id }?.timestamp ?: 0 }, key = { "group-" + it.id }) { group ->
             val messages = state.messages.filter { it.group?.chat?.id == group.id }
             val latest = messages.maxByOrNull { it.timestamp }
@@ -69,7 +94,7 @@ fun ChatsScreen(state: MeshUiState, history: Map<String,List<MessagePacket>>, op
                     else -> "Group · ${group.members.size} members"
                 }, true) { openGroup(group.id) }
         }
-        if (state.notificationTapMessage.isNotEmpty()) item { Text(state.notificationTapMessage, Modifier.padding(MeshSpace.medium)) }
+        if (state.notificationTapMessage.isNotEmpty()) item { Text(state.notificationTapMessage, Modifier.padding(vertical = MeshSpace.small)) }
         if (history.isEmpty() && state.groups.none { it.id !in state.hiddenGroups }) item {
             if (state.loadingHistory) LinearProgressIndicator(Modifier.fillMaxWidth().padding(MeshSpace.medium))
             else EmptyConversation("No conversations yet", "Discover nearby devices to start chatting. Your conversations will appear here.")
@@ -88,22 +113,49 @@ fun ChatsScreen(state: MeshUiState, history: Map<String,List<MessagePacket>>, op
 @Composable
 private fun ConversationRow(name: String, verified: Boolean, preview: String, timestamp: Long?, unread: Int,
     metadata: String?, group: Boolean = false, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(MeshSpace.medium),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-        IdentityAvatar(name, group)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MeshSpace.xs)) {
-            ParticipantName(name, verified, MaterialTheme.typography.titleMedium)
-            Text(preview, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            metadata?.let { DeliveryStatus(it) }
-        }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(MeshSpace.small)) {
-            timestamp?.let { Text((if (dayKey(it) == dayKey(System.currentTimeMillis())) DateFormat.getTimeInstance(DateFormat.SHORT) else DateFormat.getDateInstance(DateFormat.SHORT)).format(Date(it)),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (unread > 0) Badge(Modifier.semantics { contentDescription = "$unread unread messages" }) { Text("$unread", modifier = Modifier.padding(horizontal = MeshSpace.xs)) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = open),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+        border = meshGlassBorder(emphasized = unread > 0)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IdentityAvatar(name, group)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                ParticipantName(name, verified, MaterialTheme.typography.titleMedium)
+                Text(
+                    preview,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                metadata?.let { DeliveryStatus(it) }
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(MeshSpace.small)) {
+                timestamp?.let {
+                    Text(
+                        (if (dayKey(it) == dayKey(System.currentTimeMillis())) DateFormat.getTimeInstance(DateFormat.SHORT) else DateFormat.getDateInstance(DateFormat.SHORT)).format(Date(it)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (unread > 0) {
+                    Badge(
+                        modifier = Modifier.semantics { contentDescription = "$unread unread messages" },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Text("$unread", modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                    }
+                }
+            }
         }
     }
-    HorizontalDivider(Modifier.padding(start = 76.dp, end = MeshSpace.medium), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 }
 
 private fun dayKey(time: Long): Triple<Int, Int, Int> = Calendar.getInstance().apply { timeInMillis = time }.let {
@@ -141,15 +193,41 @@ fun ConversationScreen(state: MeshUiState, messages: List<MessagePacket>, edit: 
                 Column {
                 if (previous == null || dayKey(previous.timestamp) != dayKey(packet.timestamp)) {
                     Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(packet.timestamp)),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                            border = meshGlassBorder()
+                        ) {
+                            Text(
+                                DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(packet.timestamp)),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
                 val outgoing = packet.sourceId == state.currentNode.nodeId
                 val status = deliveryLabel(state.deliveryStatuses[packet.messageId])
+                val bubbleShape = messageShape(outgoing)
+                val outgoingBrush = meshOutgoingBubbleBrush()
                 BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
                     LocalMessageActions({ delete(packet) }) { actions ->
-                    Surface(modifier = actions.widthIn(max = minOf(maxWidth * 0.88f, MeshSpace.bubbleWidth)).animateContentSize(), shape = messageShape(outgoing), color = if (outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                    Surface(
+                        modifier = actions
+                            .widthIn(max = minOf(maxWidth * 0.88f, MeshSpace.bubbleWidth))
+                            .clip(bubbleShape)
+                            .then(if (outgoing) Modifier.background(outgoingBrush, bubbleShape) else Modifier)
+                            .border(
+                                1.dp,
+                                if (outgoing) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                bubbleShape
+                            )
+                            .animateContentSize(),
+                        shape = bubbleShape,
+                        color = if (outgoing) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f)
+                    ) {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val sender = state.destinations.find { it.id == packet.sourceId }
                             ParticipantName(if (outgoing) "You" else sender?.name ?: packet.sourceName.ifBlank { packet.sourceId },

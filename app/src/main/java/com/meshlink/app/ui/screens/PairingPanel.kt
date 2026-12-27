@@ -13,12 +13,20 @@ import androidx.compose.ui.unit.dp
 import com.meshlink.app.security.*
 import com.meshlink.app.ui.components.PairingQrImage
 import com.meshlink.app.ui.components.QrScannerDialog
+import com.meshlink.app.ui.theme.meshGlassBorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) {
+fun PairingPanel(
+    identity: Identity,
+    id: String,
+    name: String,
+    active: Boolean = false,
+    onTrustChanged: () -> Unit = {},
+    onPeerRejected: (String) -> Unit = {}
+) {
     var local by remember(id, name) { mutableStateOf<PeerCard?>(null) }
     var peers by remember { mutableStateOf(emptyList<PeerCard>()) }
     var input by remember { mutableStateOf("") }
@@ -34,7 +42,12 @@ fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) 
             .onFailure { note = "Secure identity unavailable" }
     }
 
-    Card(Modifier.fillMaxWidth()) {
+    Card(
+        Modifier.fillMaxWidth().padding(16.dp),
+        shape = MaterialTheme.shapes.large,
+        border = meshGlassBorder(emphasized = true),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f))
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Pairing and security", style = MaterialTheme.typography.titleLarge)
             Text("MeshLink 1.0 · Secure protocol 2")
@@ -75,7 +88,6 @@ fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) 
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (active) Text("Stop networking to change trust.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 OutlinedButton(
                     enabled = input.isNotBlank(),
                     onClick = {
@@ -99,7 +111,6 @@ fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) 
                             Text(card.fingerprint(), style = MaterialTheme.typography.bodySmall)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    enabled = !active,
                                     onClick = {
                                         runCatching { identity.trust(card, own) }.onSuccess {
                                             peers = identity.peers()
@@ -107,17 +118,19 @@ fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) 
                                             preview = null
                                             scannedViaQr = false
                                             note = "Peer trusted (${card.name})"
+                                            onTrustChanged()
                                         }.onFailure { note = "Rejected: invalid, conflicting, or unavailable identity" }
                                     }
                                 ) { Text("Fingerprints match · trust peer") }
                                 TextButton(
-                                    enabled = !active && card.id != id,
+                                    enabled = card.id != id,
                                     onClick = {
                                         runCatching { identity.reject(card) }.onSuccess {
                                             input = ""
                                             preview = null
                                             scannedViaQr = false
                                             note = "Card rejected"
+                                            onPeerRejected(card.id)
                                         }.onFailure { note = "Could not reject this card. Remove any existing trust first." }
                                     }
                                 ) { Text("Reject card") }
@@ -135,9 +148,8 @@ fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) 
                 com.meshlink.app.ui.components.ParticipantName(card.name, verified = true)
                 Text(card.id, style = MaterialTheme.typography.bodySmall)
                 TextButton(
-                    enabled = !active,
                     onClick = {
-                        runCatching { identity.forget(card.id); peers = identity.peers() }
+                        runCatching { identity.forget(card.id); peers = identity.peers(); onTrustChanged() }
                             .onFailure { note = "Could not update trust" }
                     }
                 ) { Text("Remove trust") }
@@ -155,7 +167,7 @@ fun PairingPanel(identity: Identity, id: String, name: String, active: Boolean) 
                         input = card.export()
                         preview = card
                         scannedViaQr = true
-                        note = if (active) "QR code scanned. Stop mesh networking to trust ${card.name}." else "QR code scanned for ${card.name}."
+                        note = "QR code scanned for ${card.name}."
                     }
                     .onFailure {
                         note = "Scanned QR is not a valid MeshLink pairing card."

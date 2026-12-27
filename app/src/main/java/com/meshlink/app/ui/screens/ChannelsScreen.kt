@@ -1,9 +1,12 @@
 package com.meshlink.app.ui.screens
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
@@ -13,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -46,15 +51,23 @@ fun ChannelsScreen(
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.large) {
-                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(meshHeroBrush(), MaterialTheme.shapes.large),
+                color = Color.Transparent,
+                shape = MaterialTheme.shapes.large,
+                border = meshGlassBorder(emphasized = true)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Local nearby channels", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         "Join open or passphrase-protected broadcast rooms (#campus, #trail-team, #emergency) to coordinate with nearby devices without pairwise setup.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(onClick = { dialogName = ""; dialogPassphrase = ""; dialogError = ""; showJoinDialog = true }) {
+                    Button(
+                        onClick = { dialogName = ""; dialogPassphrase = ""; dialogError = ""; showJoinDialog = true },
+                        shape = CircleShape
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Join or create channel")
@@ -153,8 +166,10 @@ private fun ChannelRow(
     onClick: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).clickable(onClick = onClick),
+        shape = MaterialTheme.shapes.large,
+        border = meshGlassBorder(emphasized = unreadCount > 0),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(MeshSpace.medium),
@@ -280,12 +295,23 @@ fun ChannelConversationScreen(
                 items(messages.asReversed(), key = { "${it.sourceId.length}:${it.sourceId}${it.messageId}" }) { packet ->
                     val outgoing = packet.sourceId == owner
                     val sender = state.destinations.find { it.id == packet.sourceId }
+                    val bubbleShape = messageShape(outgoing)
+                    val outgoingBrush = meshOutgoingBubbleBrush()
                     Box(Modifier.fillMaxWidth(), contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
                         LocalMessageActions({ delete(packet) }) { actions ->
                             Surface(
-                                modifier = actions.animateContentSize(),
-                                shape = messageShape(outgoing),
-                                color = if (outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                                modifier = actions
+                                    .clip(bubbleShape)
+                                    .then(if (outgoing) Modifier.background(outgoingBrush, bubbleShape) else Modifier)
+                                    .border(
+                                        1.dp,
+                                        if (outgoing) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                        bubbleShape
+                                    )
+                                    .animateContentSize(),
+                                shape = bubbleShape,
+                                color = if (outgoing) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f)
                             ) {
                                 Column(Modifier.widthIn(max = MeshSpace.bubbleWidth).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     ParticipantName(

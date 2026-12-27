@@ -26,6 +26,9 @@ class MeshAlwaysOnReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         val prefs = context.getSharedPreferences("mesh_settings", Context.MODE_PRIVATE)
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            prefs.edit().putString("always_on_mesh", "true").putBoolean("mesh_explicitly_stopped", false).apply()
+        }
         val alwaysOn = prefs.getString("always_on_mesh", "true") != "false"
         val explicitlyStopped = prefs.getBoolean("mesh_explicitly_stopped", false)
         if (!alwaysOn || explicitlyStopped) return

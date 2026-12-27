@@ -14,30 +14,30 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 internal val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFF82D8CF), onPrimary = Color(0xFF003732),
-    primaryContainer = Color(0xFF193F3C), onPrimaryContainer = Color(0xFFBEF1EA),
-    secondary = Color(0xFF91D5AD), onSecondary = Color(0xFF103825),
-    secondaryContainer = Color(0xFF254535), onSecondaryContainer = Color(0xFFBCEED0),
-    tertiary = Color(0xFFC8B8E8), onTertiary = Color(0xFF34264D),
-    tertiaryContainer = Color(0xFF3F354F), onTertiaryContainer = Color(0xFFEBDDFB),
-    background = Color(0xFF101414), onBackground = Color(0xFFF0F1EB),
-    surface = Color(0xFF191E1E), onSurface = Color(0xFFF0F1EB),
-    outlineVariant = Color(0xFF35423E), surfaceTint = Color(0xFF82D8CF),
-    surfaceVariant = Color(0xFF252D2D), onSurfaceVariant = Color(0xFFB8C5C2),
-    outline = Color(0xFF82938F), error = Color(0xFFFFB4A8), onError = Color(0xFF690005)
+    primary = Color(0xFF4BE3D4), onPrimary = Color(0xFF00201D),
+    primaryContainer = Color(0xFF10383B), onPrimaryContainer = Color(0xFFC8FAF3),
+    secondary = Color(0xFF5CE6A8), onSecondary = Color(0xFF002112),
+    secondaryContainer = Color(0xFF133B2B), onSecondaryContainer = Color(0xFFC4F7DC),
+    tertiary = Color(0xFFBBA8FF), onTertiary = Color(0xFF1D0E52),
+    tertiaryContainer = Color(0xFF2B224D), onTertiaryContainer = Color(0xFFECE6FF),
+    background = Color(0xFF070B12), onBackground = Color(0xFFEEF4FA),
+    surface = Color(0xFF0E1520), onSurface = Color(0xFFEEF4FA),
+    outlineVariant = Color(0xFF243449), surfaceTint = Color(0xFF4BE3D4),
+    surfaceVariant = Color(0xFF162131), onSurfaceVariant = Color(0xFFB2C3D8),
+    outline = Color(0xFF6E849E), error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 internal val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF006B62), onPrimary = Color.White,
-    primaryContainer = Color(0xFFB9EEE4), onPrimaryContainer = Color(0xFF00201D),
-    secondary = Color(0xFF286847), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFBAEED0), onSecondaryContainer = Color(0xFF002110),
-    tertiary = Color(0xFF695581), onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFECDFF7), onTertiaryContainer = Color(0xFF28163D),
-    background = Color(0xFFF6F7F2), onBackground = Color(0xFF192320),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF192320),
-    outlineVariant = Color(0xFFCDD8D1), surfaceTint = Color(0xFF006B62),
-    surfaceVariant = Color(0xFFE6ECE6), onSurfaceVariant = Color(0xFF44544F),
-    outline = Color(0xFF74847E), error = Color(0xFFB32625), onError = Color.White
+    primary = Color(0xFF006866), onPrimary = Color.White,
+    primaryContainer = Color(0xFFB6F1EA), onPrimaryContainer = Color(0xFF00201F),
+    secondary = Color(0xFF146A46), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFB9F2D3), onSecondaryContainer = Color(0xFF002111),
+    tertiary = Color(0xFF53428A), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFE7DEFF), onTertiaryContainer = Color(0xFF19034E),
+    background = Color(0xFFF2F6FC), onBackground = Color(0xFF101A26),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF101A26),
+    outlineVariant = Color(0xFFC9D6E5), surfaceTint = Color(0xFF006866),
+    surfaceVariant = Color(0xFFE3ECF6), onSurfaceVariant = Color(0xFF3E4E61),
+    outline = Color(0xFF6D7E92), error = Color(0xFFB3261E), onError = Color.White
 )
 
 @Composable

@@ -1,12 +1,16 @@
 package com.meshlink.app.ui.screens
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
 import com.meshlink.app.domain.models.LocationPin
@@ -85,9 +89,24 @@ fun GroupConversationScreen(
                 val outgoing = packet.sourceId == owner
                 val sender = state.destinations.find { it.id == packet.sourceId }
                 var details by remember(packet.group!!.messageId) { mutableStateOf(false) }
+                val bubbleShape = messageShape(outgoing)
+                val outgoingBrush = meshOutgoingBubbleBrush()
                 Box(Modifier.fillMaxWidth(), contentAlignment = if (outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
                     com.meshlink.app.ui.components.LocalMessageActions({ delete(packet) }, enabled = packet.group?.kind == "message") { actions ->
-                        Surface(modifier = actions.animateContentSize(), shape = messageShape(outgoing), color = if (outgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                        Surface(
+                            modifier = actions
+                                .clip(bubbleShape)
+                                .then(if (outgoing) Modifier.background(outgoingBrush, bubbleShape) else Modifier)
+                                .border(
+                                    1.dp,
+                                    if (outgoing) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                    bubbleShape
+                                )
+                                .animateContentSize(),
+                            shape = bubbleShape,
+                            color = if (outgoing) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f)
+                        ) {
                             Column(Modifier.widthIn(max = MeshSpace.bubbleWidth).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 ParticipantName(if (outgoing) "You" else sender?.name ?: packet.sourceName,
                                     !outgoing && sender?.verified == true, MaterialTheme.typography.labelMedium)

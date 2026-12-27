@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.meshlink.app.data.preferences.ThemeMode
 import com.meshlink.app.presentation.viewmodels.MeshUiState
+import com.meshlink.app.ui.theme.meshGlassBorder
 
 @Composable
 fun SettingsScreen(
@@ -47,16 +48,16 @@ fun SettingsScreen(
             TextButton(onClick = onBack) { Text("Done") }
         }
         OutlinedButton(onClick = onIdentity, modifier = Modifier.fillMaxWidth()) { Text("Edit my profile") }
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            border = meshGlassBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+        ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Always-on emergency mesh", style = MaterialTheme.typography.titleLarge)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Keep mesh active & auto-recover Bluetooth", Modifier.weight(1f))
-                    Switch(checked = state.preferences.alwaysOnMesh, onCheckedChange = onAlwaysOnMesh)
-                }
                 Text(
-                    if (state.preferences.alwaysOnMesh) "Mesh auto-starts on launch, resumes after reboot or Bluetooth recovery, and alerts you immediately if Bluetooth is switched off."
-                    else "Manual mode: start and stop the mesh yourself in Nearby.",
+                    "Mesh auto-starts on launch, resumes after reboot or Bluetooth recovery, and alerts you immediately if Bluetooth is switched off.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -106,7 +107,12 @@ fun SettingsScreen(
                 )
             }
         }
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            border = meshGlassBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+        ) {
             Column(Modifier.padding(16.dp).selectableGroup()) {
                 Text("Appearance",style = MaterialTheme.typography.titleLarge)
                 Text("Applies immediately across MeshLink. System Default follows your device.",style = MaterialTheme.typography.bodyMedium)
@@ -123,7 +129,12 @@ fun SettingsScreen(
                 }
             }
         }
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            border = meshGlassBorder(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+        ) {
             Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Message notifications",style = MaterialTheme.typography.titleLarge)
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {

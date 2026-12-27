@@ -1,9 +1,10 @@
 # MeshLink
 
-> **Status: Android Version Completed ✅**
-> The Android release of MeshLink is complete and validated on physical Android devices with full unit test, lint, and build verification.
+> **Platform Status**
+> - **Android — Completely Developed ✅:** The Android version of MeshLink is completely developed and validated on physical Android devices with Always-On Emergency Mesh, multi-hop BLE GATT + AODV routing, mutual TLS 1.2, end-to-end encryption, dynamic groups, local broadcast channels, offline QR pairing, GPS pin sharing, and full unit test and build verification.
+> - **iOS — In Testing Phase 🧪:** The native iOS SwiftUI + CoreBluetooth version (`ios/StandaloneUI/`) implements the cross-platform MeshLink v2 wire protocol and security stack and is currently in active testing and cross-platform validation.
 
-MeshLink is an Android Kotlin application for private, emergency-ready messaging between nearby devices without internet infrastructure. Built with Kotlin and Jetpack Compose, it uses Bluetooth Low Energy (BLE) for direct links and AODV routing to forward messages through other participating phones.
+MeshLink is an offline, emergency-ready peer-to-peer mesh messaging platform for nearby devices without internet or cellular infrastructure. The **Android** app (Kotlin & Jetpack Compose, completely developed) and **iOS** app (SwiftUI & CoreBluetooth, currently in testing phase) use Bluetooth Low Energy (BLE) for direct links and AODV routing to forward encrypted messages across participating phones.
 
 ## Features
 
@@ -13,7 +14,7 @@ MeshLink is an Android Kotlin application for private, emergency-ready messaging
 - **Offline GPS coordinate / pin sharing:** Share compact (<100-byte) GPS pins with optional labels via Android's offline `LocationManager` or manual coordinates in 1:1 chats, groups, and channels, rendered as interactive cards with copy and offline map launch actions.
 - **Encrypted read receipts and smart notifications:** End-to-end encrypted read confirmations with double-check indicators (with a Settings privacy toggle), foreground notification suppression while actively reading in-app, and automatic notification clearing when messages are read.
 - **Full-text encrypted history search:** Search decrypted local chat history across contacts, groups, channels, and GPS pin labels with scope and date-range filters.
-- **First-launch profile setup and always-on emergency relay mode:** Guided first-install profile creation (nickname + unique Mesh ID) and always-on background relay permission onboarding, sticky background service, automatic BLE recovery across Wi-Fi/radio changes, and a system-wide floating pop-up alert if Bluetooth is switched off.
+- **First-launch profile setup and always-on emergency relay mode:** Guided first-install profile creation (nickname + unique Mesh ID) and always-on background relay permission onboarding, sticky background service, automatic BLE recovery across radio changes, and a system-wide floating pop-up alert if Bluetooth is switched off (manual mesh stop is intentionally removed on Android so the emergency mesh stays active whenever Bluetooth is on).
 - **End-to-end and link security:** Encrypt message contents between participants, authenticate neighboring connections, and let users compare identity fingerprints.
 - **Nearby discovery and mesh diagnostics:** Discover peers, inspect routes and network activity, and keep mesh networking active with a foreground service.
 - **Participant profiles:** Edit your own profile and open a contact's profile from the conversation header to view their available details and identity fingerprint.
@@ -29,9 +30,9 @@ MeshLink is an Android Kotlin application for private, emergency-ready messaging
 - Supports personal and group conversations, participant profiles, and a persistent encrypted message journal. Contact profiles open from conversation headers.
 - Lets users delete an individual message for themselves, with the local deletion persisted across app restarts and history reloads. No deletion command is sent to other devices.
 - Offers strictly on-device speech-to-text and a teal audio-reactive waveform.
-- Provides connection/routing diagnostics and a foreground mesh service.
+- Provides connection/routing diagnostics and a permanently active always-on foreground mesh service on Android.
 
-Android is the only supported platform. Voice-note recording, playback, and transfers are no longer supported. Historical iOS documentation and some retired voice code remain for reference, compatibility, and preservation of existing work.
+The **Android** application is completely developed. The **iOS** application (`ios/StandaloneUI/`) is currently in the testing phase for cross-platform Android ↔ iOS BLE mesh interoperability. Voice-note recording, playback, and transfers are retired; historical voice storage compatibility remains preserved.
 
 ## Offline mesh architecture
 
@@ -55,48 +56,55 @@ The teal waveform uses recognizer `onRmsChanged` callbacks. Some recognizers do 
 
 ## Screenshots & Feature Showcase
 
-### Onboarding, Always-On Emergency Mesh & Bluetooth-Off Alert
+### Android (Completely Developed ✅) — Onboarding, Always-On Emergency Mesh & Bluetooth-Off Alert
 
 | First-Launch Profile Setup | Always-On Relay Onboarding | Bluetooth-Off Emergency Pop-Up |
 | :---: | :---: | :---: |
 | ![Profile Setup](docs/screenshots/01-profile-setup.png) | ![Emergency Mesh Onboarding](docs/screenshots/02-emergency-onboarding.png) | ![Bluetooth-Off Emergency Pop-Up](docs/screenshots/09-bluetooth-off-popup.png) |
 | *Required nickname, status & unique Mesh ID* | *Guided always-on background & overlay setup* | *Unmissable alert if Bluetooth is switched off* |
 
-### Encrypted Messaging, Offline GPS Pins, Read Receipts & Search
+### Android — Encrypted Messaging, Offline GPS Pins, Read Receipts & Search
 
 | Chats Home | Offline GPS Pin & Read Receipts | Encrypted History Search |
 | :---: | :---: | :---: |
 | ![Chats Home](docs/screenshots/00-chats-home.png) | ![GPS Pin & Read Receipts](docs/screenshots/03-conversation-gps-read.png) | ![Encrypted History Search](docs/screenshots/08-history-search.png) |
-| *Live mesh status, groups & double-check Read* | *<100-byte GPS pin card, Read receipts & mic* | *Full-text search across chats, groups & pins* |
+| *Live mesh status pill, glass cards & Read status* | *<100-byte GPS pin card, Read receipts & mic* | *Full-text search across chats, groups & pins* |
 
-### Local Broadcast Channels & Dynamic Versioned Groups
+### Android — Local Broadcast Channels & Dynamic Versioned Groups
 
 | Public & Encrypted Channels | Passphrase-Protected Channel | Dynamic Group & Roster Management |
 | :---: | :---: | :---: |
 | ![Local Nearby Channels](docs/screenshots/04-channels.png) | ![Encrypted Channel Broadcast](docs/screenshots/05-channel-chat.png) | ![Dynamic Group Members](docs/screenshots/06b-dynamic-group-members.png) |
 | *Open rooms & AES-256-GCM passphrase rooms* | *Multi-hop broadcasts with hop count & GPS pins* | *Creator-signed versioned Add/Remove members* |
 
-### QR Code Pairing, Group Delivery Tracking & Emergency Settings
+### Android — QR Code Pairing, Group Delivery Tracking & Emergency Settings
 
 | Offline QR Code Pairing | Dynamic Group Chat & Read Counts | Always-On Emergency Settings |
 | :---: | :---: | :---: |
 | ![QR Code Pairing](docs/screenshots/07-qr-pairing.png) | ![Dynamic Group Chat](docs/screenshots/06a-dynamic-group-chat.png) | ![Settings Always-On](docs/screenshots/10-settings-always-on.png) |
-| *Scannable QR card, CameraX scanner & verified peers* | *Roster updates & per-member delivery/read counts* | *Always-on toggle, battery, overlay & pop-up test* |
+| *Live QR card verification while mesh stays active* | *Roster updates & per-member delivery/read counts* | *Always-on emergency mesh, battery & overlay setup* |
 
-### Light Theme
+### Android — Arctic Cyber Light Theme
 
 | Chats (Light) | Nearby (Light) | Settings (Light) |
 | :---: | :---: | :---: |
 | ![Chats (Light)](verification/ui-review/phone/phone-light-chats.png) | ![Nearby (Light)](verification/ui-review/phone/phone-light-nearby.png) | ![Settings (Light)](verification/ui-review/phone/phone-light-settings.png) |
 
+### iOS Version (In Testing Phase 🧪)
+
+The iOS build (`ios/StandaloneUI/`) brings MeshLink's offline BLE GATT transport, TLS 1.2 link security, end-to-end encryption, local channels, QR pairing, and AODV routing to iPhone and is currently in testing:
+
+| iOS Profile Setup | iOS Local Broadcast Channels | iOS Nearby BLE & TLS 1.2 | iOS Settings & QR Pairing |
+| :---: | :---: | :---: | :---: |
+| ![iOS Profile Setup](docs/screenshots/ios-01-onboarding.png) | ![iOS Channels](docs/screenshots/ios-03-channels.png) | ![iOS Nearby BLE](docs/screenshots/ios-04-nearby.png) | ![iOS Settings](docs/screenshots/ios-05-settings.png) |
+| *Keychain EC P-256 + RSA-2048 identity* | *Open & passphrase-protected rooms* | *Android ↔ iOS BLE mesh & QR verification* | *Profile, theme, receipts & background BLE* |
+
 ## Requirements
 
-- Android 7.0/API 24 or later; target and compile SDK 34.
-- BLE central, peripheral, advertising, and GATT server capabilities on participating phones; validate on physical devices.
-- Android 12/API 31 or later plus an available on-device recognizer and language model for speech input.
-- JDK 17, Android SDK Platform 34, and the included Gradle 8.4 wrapper to build.
+- **Android (Completely Developed):** Android 7.0/API 24 or later (target and compile SDK 34), BLE central/peripheral/advertising/GATT server capabilities, JDK 17, Android SDK Platform 34, and the included Gradle 8.4 wrapper. Android 12/API 31+ with an on-device recognizer model is required for offline speech input.
+- **iOS (Testing Phase):** iOS 17.0 or later with Xcode (`ios/StandaloneUI/MeshLink.xcodeproj`) and physical iPhone devices for CoreBluetooth BLE mesh testing.
 
-Use the same current build on all phones. Compatibility with older releases and iOS is not supported or verified.
+Use current matching protocol builds across participating devices.
 
 ## Build and install
 
@@ -137,7 +145,8 @@ For relay experiments, use a third phone and inspect routing diagnostics. Two ph
 - Routes require participating peers; offline delivery is not guaranteed.
 - Retries and queues are bounded. Group recipients may confirm independently.
 - Speech and RMS availability vary by recognizer and language model.
-- No supported voice-note or iOS messaging.
+- No supported voice-note messaging.
+- The iOS version is currently in the testing phase while Android is completely developed.
 - Emulator/unit tests do not establish real radio behavior or recognizer availability.
 
 ## Testing and validation
@@ -151,7 +160,7 @@ See [developer setup and validation](docs/DEVELOPMENT.md), [offline speech check
 - `app/src/androidTest/`: device and Compose instrumentation tests.
 - `docs/`: current architecture/setup notes and archived README.
 - `verification/`: validation records and real screenshots.
-- `ios/`: historical Markdown records only; no active Apple build.
+- `ios/StandaloneUI/`: native iOS SwiftUI + CoreBluetooth application (currently in testing phase) implementing the cross-platform MeshLink v2 protocol.
 
 ## Future improvements
 

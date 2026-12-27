@@ -11,6 +11,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -39,6 +43,7 @@ import com.meshlink.app.ui.components.*
 import com.meshlink.app.ui.screens.*
 import com.meshlink.app.ui.theme.MeshLinkTheme
 import com.meshlink.app.ui.theme.MeshSpace
+import com.meshlink.app.ui.theme.isMeshDark
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -230,9 +235,10 @@ class FeatureShowcaseScreenshotTest {
         )
 
         var shot by mutableStateOf("01-profile-setup")
+        var darkMode by mutableStateOf(true)
 
         compose.setContent {
-            MeshLinkTheme(darkTheme = true) {
+            MeshLinkTheme(darkTheme = darkMode) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     when (shot) {
                         "00-chats-home" -> {
@@ -322,12 +328,24 @@ class FeatureShowcaseScreenshotTest {
                         "10-settings-always-on" -> {
                             ScaffoldShell("Settings", "Connected · 2", MeshScreenTab.SETTINGS) {
                                 SettingsScreen(
-                                    state = baseState.copy(selectedTab = MeshScreenTab.SETTINGS),
+                                    state = baseState.copy(
+                                        selectedTab = MeshScreenTab.SETTINGS,
+                                        preferences = baseState.preferences.copy(theme = if (darkMode) ThemeMode.DARK else ThemeMode.LIGHT)
+                                    ),
                                     onBack = {}, onTheme = {}, onNotifications = {}, onPrivatePreview = {},
                                     onPermission = {}, onSystemSettings = {}, onIdentity = {}, navigate = {},
                                     onAlwaysOnMesh = {}, onBatterySettings = {}, onSetupPermissions = {},
                                     onReadReceipts = {}, onOverlaySettings = {}, onAppInfoSettings = {},
                                     onFullScreenAlertSettings = {}, onTestEmergencyPopup = {}
+                                )
+                            }
+                        }
+                        "phone-light-nearby" -> {
+                            ScaffoldShell("Nearby", "Connected · 2", MeshScreenTab.NEARBY) {
+                                NeighborsScreen(
+                                    state = baseState.copy(selectedTab = MeshScreenTab.NEARBY),
+                                    chat = {}, connect = {}, disconnect = {}, pairing = {},
+                                    compose = {}, everyone = {}, setBlocked = { _, _ -> }, fingerprint = { null }
                                 )
                             }
                         }
@@ -350,7 +368,7 @@ class FeatureShowcaseScreenshotTest {
             "10-settings-always-on"
         )
         for (name in shots) {
-            compose.runOnIdle { shot = name }
+            compose.runOnIdle { darkMode = true; shot = name }
             compose.waitForIdle()
             if (name == "07-qr-pairing") {
                 compose.waitUntil(10_000) {
@@ -370,6 +388,19 @@ class FeatureShowcaseScreenshotTest {
             }
             capture(name)
         }
+
+        val lightShots = listOf(
+            "00-chats-home" to "phone-light-chats",
+            "phone-light-nearby" to "phone-light-nearby",
+            "10-settings-always-on" to "phone-light-settings"
+        )
+        for ((targetShot, outName) in lightShots) {
+            compose.runOnIdle { darkMode = false; shot = targetShot }
+            compose.waitForIdle()
+            Thread.sleep(350)
+            compose.waitForIdle()
+            capture(outName)
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -383,52 +414,91 @@ class FeatureShowcaseScreenshotTest {
         content: @Composable () -> Unit
     ) {
         val bottomTabs = listOf(MeshScreenTab.CHATS, MeshScreenTab.CHANNELS, MeshScreenTab.NEARBY, MeshScreenTab.SETTINGS)
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = {
-                        Column {
-                            if (tab == MeshScreenTab.CONVERSATION) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    IdentityAvatar(title)
-                                    ParticipantName(title, verified, MaterialTheme.typography.titleLarge)
+        val primaryGlow = MaterialTheme.colorScheme.primary.copy(alpha = if (isMeshDark()) 0.11f else 0.08f)
+        val tertiaryGlow = MaterialTheme.colorScheme.tertiary.copy(alpha = if (isMeshDark()) 0.09f else 0.06f)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(primaryGlow, Color.Transparent),
+                            center = Offset(size.width * 0.88f, size.height * 0.06f),
+                            radius = size.minDimension * 0.78f
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(tertiaryGlow, Color.Transparent),
+                            center = Offset(size.width * 0.10f, size.height * 0.20f),
+                            radius = size.minDimension * 0.70f
+                        )
+                    )
+                }
+        ) {
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                        title = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (tab == MeshScreenTab.CONVERSATION) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        IdentityAvatar(title)
+                                        ParticipantName(title, verified, MaterialTheme.typography.titleLarge)
+                                    }
+                                } else {
+                                    ParticipantName(title, false, MaterialTheme.typography.titleLarge)
                                 }
-                            } else {
-                                ParticipantName(title, false, MaterialTheme.typography.titleLarge)
+                                MeshStatus(status, active)
                             }
-                            MeshStatus(status, active)
-                        }
-                    },
-                    navigationIcon = {
-                        if (tab !in bottomTabs) IconButton(onClick = {}) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                    },
-                    actions = {
-                        if (tab == MeshScreenTab.CHATS || tab == MeshScreenTab.CHANNELS) {
-                            IconButton(onClick = {}) { Icon(Icons.Default.Search, "Search history") }
-                        }
-                    }
-                )
-            },
-            bottomBar = {
-                if (tab in bottomTabs) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
-                        bottomTabs.forEach { item ->
-                            val (label, icon) = when (item) {
-                                MeshScreenTab.CHATS -> "Chats" to Icons.AutoMirrored.Filled.Chat
-                                MeshScreenTab.CHANNELS -> "Channels" to Icons.Default.Tag
-                                MeshScreenTab.NEARBY -> "Nearby" to Icons.Default.Bluetooth
-                                else -> "Settings" to Icons.Default.Settings
+                        },
+                        navigationIcon = {
+                            if (tab !in bottomTabs) IconButton(onClick = {}) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        },
+                        actions = {
+                            if (tab == MeshScreenTab.CHATS || tab == MeshScreenTab.CHANNELS) {
+                                IconButton(onClick = {}) { Icon(Icons.Default.Search, "Search history") }
                             }
-                            NavigationBarItem(tab == item, {}, { Icon(icon, label) }, label = { Text(label) })
+                        }
+                    )
+                },
+                bottomBar = {
+                    if (tab in bottomTabs) {
+                        Column {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), tonalElevation = 0.dp) {
+                                bottomTabs.forEach { item ->
+                                    val (label, icon) = when (item) {
+                                        MeshScreenTab.CHATS -> "Chats" to Icons.AutoMirrored.Filled.Chat
+                                        MeshScreenTab.CHANNELS -> "Channels" to Icons.Default.Tag
+                                        MeshScreenTab.NEARBY -> "Nearby" to Icons.Default.Bluetooth
+                                        else -> "Settings" to Icons.Default.Settings
+                                    }
+                                    NavigationBarItem(
+                                        selected = tab == item,
+                                        onClick = {},
+                                        icon = { Icon(icon, label) },
+                                        label = { Text(label) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
-        ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-                Box(Modifier.widthIn(max = MeshSpace.contentWidth).fillMaxSize()) {
-                    content()
+            ) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = MeshSpace.contentWidth).fillMaxSize()) {
+                        content()
+                    }
                 }
             }
         }

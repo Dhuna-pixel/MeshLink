@@ -18,10 +18,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.meshlink.app.presentation.viewmodels.*
 import com.meshlink.app.presentation.viewmodels.MeshScreenTab.*
 import com.meshlink.app.ui.components.*
+import com.meshlink.app.ui.theme.isMeshDark
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,8 +97,30 @@ fun MainScreen(
         state.startupMessage.isNotBlank() || state.bluetoothStatus.startsWith("Networking stopped") -> "Connection problem"
         else -> "Mesh off"
     }
-    Scaffold(topBar = {
-        TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background), title = { Column {
+    val primaryGlow = MaterialTheme.colorScheme.primary.copy(alpha = if (isMeshDark()) 0.11f else 0.08f)
+    val tertiaryGlow = MaterialTheme.colorScheme.tertiary.copy(alpha = if (isMeshDark()) 0.09f else 0.06f)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(primaryGlow, Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.06f),
+                        radius = size.minDimension * 0.78f
+                    )
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(tertiaryGlow, Color.Transparent),
+                        center = Offset(size.width * 0.10f, size.height * 0.20f),
+                        radius = size.minDimension * 0.70f
+                    )
+                )
+            }
+    ) {
+    Scaffold(containerColor = Color.Transparent, topBar = {
+        TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent), title = { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (tab == CONVERSATION) Row(
                 Modifier.heightIn(min = 48.dp).semantics { contentDescription = "View contact profile" }.clickable(role = Role.Button, onClickLabel = "View contact profile") { profileOpen = true },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -117,20 +144,35 @@ fun MainScreen(
                     else -> "Delete conversation"
                 })
             }
-            if (tab == NEARBY || tab == SETTINGS) TextButton(onClick = onToggleNetworking, enabled = !state.startupBusy) {
-                Text(if (state.isNetworkingActive) "Stop mesh" else "Start mesh")
+            if ((tab == NEARBY || tab == SETTINGS) && !state.isNetworkingActive) TextButton(onClick = onToggleNetworking, enabled = !state.startupBusy) {
+                Text("Start mesh")
             }
         })
     }, bottomBar = {
-        if (tab in tabs) NavigationBar(containerColor = MaterialTheme.colorScheme.background, tonalElevation = 0.dp) {
-            tabs.forEach { item ->
-                val (label, icon) = when (item) {
-                    CHATS -> "Chats" to Icons.AutoMirrored.Filled.Chat
-                    CHANNELS -> "Channels" to Icons.Default.Tag
-                    NEARBY -> "Nearby" to Icons.Default.Bluetooth
-                    else -> "Settings" to Icons.Default.Settings
+        if (tab in tabs) Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), tonalElevation = 0.dp) {
+                tabs.forEach { item ->
+                    val (label, icon) = when (item) {
+                        CHATS -> "Chats" to Icons.AutoMirrored.Filled.Chat
+                        CHANNELS -> "Channels" to Icons.Default.Tag
+                        NEARBY -> "Nearby" to Icons.Default.Bluetooth
+                        else -> "Settings" to Icons.Default.Settings
+                    }
+                    NavigationBarItem(
+                        selected = tab == item,
+                        onClick = { viewModel.selectTab(item) },
+                        icon = { Icon(icon, label) },
+                        label = { Text(label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
                 }
-                NavigationBarItem(tab == item, { viewModel.selectTab(item) }, { Icon(icon, label) }, label = { Text(label) })
             }
         }
     }) { padding ->
@@ -195,7 +237,7 @@ fun MainScreen(
                     onAlwaysOnToggled, onBatteryOptimizationSettings, onOpenEmergencyOnboarding, viewModel::setReadReceipts,
                     onOverlayPermissionSettings, onAppInfoSettings, onFullScreenAlertSettings, onTestEmergencyPopup)
                 PHYSICAL -> LazyColumn { item { DemoTopologyPanel(state.currentNode.nodeId,state.demoTopology,state.demoMessage,state.startupBusy,viewModel::configureDemo) } }
-                PAIRING -> LazyColumn { item { PairingPanel(viewModel.identity,state.currentNode.nodeId,state.currentNode.nodeName,state.isNetworkingActive) } }
+                PAIRING -> LazyColumn { item { PairingPanel(viewModel.identity, state.currentNode.nodeId, state.currentNode.nodeName, state.isNetworkingActive, onTrustChanged = viewModel::refreshTrust, onPeerRejected = viewModel::onPeerRejected) } }
                 EVENTS -> LogScreen(state, viewModel::setLogFilter, viewModel::clearLogs)
                 DIAGNOSTICS -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
@@ -216,6 +258,7 @@ fun MainScreen(
                 }
             }
         }
+    }
     }
     }
     if (profileOpen && tab == CONVERSATION) ContactProfileScreen(state.peerId, title, contact,

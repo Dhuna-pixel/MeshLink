@@ -1,7 +1,10 @@
 package com.meshlink.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -12,6 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -19,6 +27,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.meshlink.app.ui.components.IdentityAvatar
 import com.meshlink.app.ui.theme.MeshSpace
+import com.meshlink.app.ui.theme.isMeshDark
+import com.meshlink.app.ui.theme.meshGlassBorder
+import com.meshlink.app.ui.theme.meshHeroBrush
 
 /**
  * Mandatory first-launch profile creation screen where a new user picks their mesh nickname
@@ -42,9 +53,30 @@ fun ProfileSetupScreen(
     val trimmed = nickname.trim()
     val valid = trimmed.length in 1..64
 
+    val primaryGlow = MaterialTheme.colorScheme.primary.copy(alpha = if (isMeshDark()) 0.14f else 0.09f)
+    val tertiaryGlow = MaterialTheme.colorScheme.tertiary.copy(alpha = if (isMeshDark()) 0.11f else 0.07f)
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
-            modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding(),
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(primaryGlow, Color.Transparent),
+                            center = Offset(size.width * 0.85f, size.height * 0.12f),
+                            radius = size.minDimension * 0.85f
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(tertiaryGlow, Color.Transparent),
+                            center = Offset(size.width * 0.15f, size.height * 0.80f),
+                            radius = size.minDimension * 0.75f
+                        )
+                    )
+                }
+                .systemBarsPadding()
+                .imePadding(),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -56,12 +88,21 @@ fun ProfileSetupScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .background(meshHeroBrush(), CircleShape)
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
                 Text(
                     text = "Create your MeshLink profile",
                     style = MaterialTheme.typography.headlineSmall,
@@ -98,7 +139,9 @@ fun ProfileSetupScreen(
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    shape = MaterialTheme.shapes.large,
+                    border = meshGlassBorder(emphasized = true),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),

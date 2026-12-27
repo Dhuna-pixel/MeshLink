@@ -302,10 +302,8 @@ class MainActivity : ComponentActivity() {
         return BluetoothReadiness(supported,permitted,enabled)
     }
     private fun toggleNetworking() {
-        if (viewModel.startup.busy) return
-        if (viewModel.uiState.value.isNetworkingActive) {
-            viewModel.startup.cancel(); viewModel.syncStartup(); viewModel.stopNetworking()
-        } else perform(viewModel.startup.request(readiness()))
+        if (viewModel.startup.busy || viewModel.uiState.value.isNetworkingActive) return
+        perform(viewModel.startup.request(readiness()))
     }
     private fun perform(action: StartupAction) {
         try {
@@ -381,6 +379,7 @@ class MainActivity : ComponentActivity() {
         val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         setTheme(if (savedPreferences.theme.isDark(systemDark)) R.style.Theme_MeshLink_Dark else R.style.Theme_MeshLink_Light)
         super.onCreate(savedInstanceState)
+        viewModel.setAlwaysOnMesh(true)
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         if (savedInstanceState == null) {
             AndroidMessageNotifier.target(intent)?.let(viewModel::openNotification)

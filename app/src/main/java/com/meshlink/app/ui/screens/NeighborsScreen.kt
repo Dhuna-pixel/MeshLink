@@ -1,12 +1,17 @@
 package com.meshlink.app.ui.screens
 
 import com.meshlink.app.ui.components.*
+import com.meshlink.app.ui.theme.meshGlassBorder
+import com.meshlink.app.ui.theme.meshHeroBrush
+import androidx.compose.foundation.background
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.meshlink.app.domain.network.DemoTopology
 import com.meshlink.app.domain.models.Node
@@ -27,21 +32,24 @@ fun NeighborsScreen(state: MeshUiState, chat: (String) -> Unit, connect: (Node) 
     }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.large) {
-                Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(meshHeroBrush(), MaterialTheme.shapes.large),
+                color = Color.Transparent,
+                shape = MaterialTheme.shapes.large,
+                border = meshGlassBorder(emphasized = true)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MeshStatus(if (state.startupBusy) "Starting mesh" else if (state.isNetworkingActive) "Mesh on" else "Mesh off", state.isNetworkingActive, state.connectionProblem)
                     Text(if (state.connectedNodes.isNotEmpty()) "${state.connectedNodes.size} direct neighbors" else "Stay within reach",
                         style = MaterialTheme.typography.headlineSmall)
                     Text(if (state.isNetworkingActive) "Nearby devices appear below. Verify a device before sharing sensitive messages."
                         else "Start the mesh on nearby devices to communicate without internet.", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state.preferences.alwaysOnMesh) {
-                        Text(
-                            "Always-on emergency mesh enabled · Auto-resumes when Bluetooth is on",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
+                    Text(
+                        "Always-on emergency mesh · Auto-resumes when Bluetooth is on",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
                 }
             }
         }
@@ -60,7 +68,12 @@ fun NeighborsScreen(state: MeshUiState, chat: (String) -> Unit, connect: (Node) 
             val direct = state.connectedNodes.find { it.nodeId == peer.id }
             val nearby = sightings[peer.id]
             val seen = direct ?: nearby ?: state.knownNodes.find { it.nodeId == peer.id }
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) { Column(Modifier.padding(16.dp)) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = meshGlassBorder(emphasized = direct != null),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+            ) { Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     IdentityAvatar(peer.name)
                     Column(Modifier.weight(1f)) {
@@ -98,7 +111,12 @@ fun NeighborsScreen(state: MeshUiState, chat: (String) -> Unit, connect: (Node) 
                 } }, confirmButton = { TextButton({ details = false }) { Text("Done") } })
         }
         items(sightings.filterKeys { id -> state.destinations.none { it.id == id } }.values.filter { node -> state.connectedNodes.none { it.endpointId == node.endpointId } }) { node ->
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) { Column(Modifier.padding(16.dp)) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                border = meshGlassBorder(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+            ) { Column(Modifier.padding(16.dp)) {
                 Text(node.nodeName, style = MaterialTheme.typography.titleMedium)
                 Text(node.nodeId)
                 Text(if (node.endpointId in state.rejectedEndpoints) "Secure connection rejected" else "Nearby · not connected")
