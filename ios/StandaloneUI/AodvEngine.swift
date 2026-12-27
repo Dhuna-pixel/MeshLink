@@ -195,7 +195,7 @@ final class AodvEngine {
                 pending[key] = p
                 dispatches.append((r.nextHop, p.packet, key))
             } else if discovering.insert(p.packet.destinationId).inserted {
-                sequence += 1
+                if sequence < Int64.max { sequence += 1 }
                 let c = RouteControl(
                     kind: "RREQ",
                     origin: id,
@@ -222,11 +222,11 @@ final class AodvEngine {
                 status(key, "Sending over Bluetooth")
             } else {
                 lock.lock()
+                let rerrs = invalidateViaLocked(next)
                 if pending[key] != nil {
                     pending[key]?.awaitingTransfer = false
                     pending[key]?.retryAt = Self.nowMs() + 5_000
                 }
-                let rerrs = invalidateViaLocked(next)
                 lock.unlock()
                 for (target, ctrl) in rerrs { sendControl(ctrl, peer: target) }
             }
@@ -240,9 +240,14 @@ final class AodvEngine {
 
         if let c = packet.control {
             guard (1...16).contains(c.ttl), (0...15).contains(c.hops),
-                  (1...80).contains(c.origin.count), c.sequence >= 0,
+                  (1...80).contains(c.origin.count),
+                  c.sequence >= 0, c.sequence < Int64.max,
+                  (-1..<Int64.max).contains(c.destinationSequence),
                   c.destination.count <= 80, (1...160).contains(c.requestId.count),
-                  c.unreachable.count <= 64 else { lock.unlock(); return }
+                  c.unreachable.count <= 64,
+                  c.unreachable.allSatisfy({ (1...80).contains($0.key.count) && (0..<Int64.max).contains($0.value) }) else {
+                lock.unlock(); return
+            }
             switch c.kind {
             case "ANNOUNCE":
                 if c.origin != id && remember(&seenAnnouncements, key: c.requestId) {
@@ -262,7 +267,8 @@ final class AodvEngine {
                 }
                 installLocked(dest: c.origin, via: from, hops: c.hops + 1, seq: c.sequence, now: now)
                 if c.destination == id {
-                    sequence = max(sequence, c.destinationSequence) + 1
+                    let baseSeq = max(sequence, c.destinationSequence)
+                    sequence = baseSeq < Int64.max ? baseSeq + 1 : Int64.max
                     let rrep = RouteControl(kind: "RREP", origin: c.origin, destination: id, sequence: sequence)
                     lock.unlock()
                     sendControl(rrep, peer: from)
@@ -399,7 +405,8 @@ final class AodvEngine {
                 for (target, ctrl) in rerrs { sendControl(ctrl, peer: target) }
             }
         } else {
-            let seq = (routes[packet.destinationId]?.sequence ?? 0) + 1
+            let oldSeq = routes[packet.destinationId]?.sequence ?? 0
+            let seq = oldSeq < Int64.max ? oldSeq + 1 : Int64.max
             let rerr = RouteControl(kind: "RERR", origin: id, unreachable: [packet.destinationId: seq])
             lock.unlock()
             sendControl(rerr, peer: from)
@@ -459,7 +466,7 @@ final class AodvEngine {
         var precursors = Set<String>()
         for (dest, var r) in routes where r.valid && r.nextHop == peer {
             r.valid = false
-            r.sequence += 1
+            if r.sequence < Int64.max { r.sequence += 1 }
             routes[dest] = r
             unreachable[dest] = r.sequence
             precursors.formUnion(r.precursors)

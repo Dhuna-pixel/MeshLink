@@ -61,8 +61,9 @@ struct PeerCard: Codable, Equatable, Identifiable {
         }
         guard let sigKey = card.signingPublicKey(),
               let sigAttrs = SecKeyCopyAttributes(sigKey) as? [String: Any],
-              (sigAttrs[kSecAttrKeyType as String] as? String) == (kSecAttrKeyTypeECSECPrimeRandom as String) else {
-            throw NSError(domain: "PeerCard", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pairing card must use an EC certificate"])
+              (sigAttrs[kSecAttrKeyType as String] as? String) == (kSecAttrKeyTypeECSECPrimeRandom as String),
+              (sigAttrs[kSecAttrKeySizeInBits as String] as? Int) == 256 else {
+            throw NSError(domain: "PeerCard", code: 3, userInfo: [NSLocalizedDescriptionKey: "Pairing card must use an EC P-256 certificate"])
         }
         guard let wrapKey = card.wrappingPublicKey(),
               let wrapAttrs = SecKeyCopyAttributes(wrapKey) as? [String: Any],
@@ -102,10 +103,13 @@ struct ParticipantProfile: Codable, Equatable {
             throw NSError(domain: "Profile", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid profile metadata"])
         }
         _ = try PeerCard.parse(card.export())
-        guard let cert = card.secCertificate(),
+        guard let certDer = Data(b64: card.certificate),
+              let cert = card.secCertificate(),
+              (SecCertificateCopyData(cert) as Data) == certDer,
+              Asn1Der.checkCertificateValidity(certDer),
               let pubKey = SecCertificateCopyKey(cert),
               let sigBytes = Data(b64: signature) else {
-            throw NSError(domain: "Profile", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid profile key or signature"])
+            throw NSError(domain: "Profile", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid or expired profile certificate or signature"])
         }
         var error: Unmanaged<CFError>?
         let ok = SecKeyVerifySignature(pubKey, .ecdsaSignatureMessageX962SHA256, signingBytes() as CFData, sigBytes as CFData, &error)
@@ -168,8 +172,9 @@ final class MeshIdentity {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-        return (item as! SecKey)
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let key = item else { return nil }
+        return (key as! SecKey)
     }
 
     func ensureKeys() throws {
@@ -226,13 +231,27 @@ final class MeshIdentity {
         guard let cert = SecCertificateCreateWithData(nil, der as CFData) else { return }
         let check: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
-            kSecAttrLabel as String: certLabel
+            kSecAttrLabel as String: certLabel,
+            kSecReturnRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var ref: CFTypeRef?
-        if SecItemCopyMatching(check as CFDictionary, &ref) == errSecSuccess { return }
+        if SecItemCopyMatching(check as CFDictionary, &ref) == errSecSuccess,
+           let existingRef = ref,
+           CFGetTypeID(existingRef) == SecCertificateGetTypeID() {
+            let existingCert = unsafeBitCast(existingRef, to: SecCertificate.self)
+            if (SecCertificateCopyData(existingCert) as Data) == der {
+                return
+            }
+            SecItemDelete([
+                kSecClass as String: kSecClassCertificate,
+                kSecAttrLabel as String: certLabel
+            ] as CFDictionary)
+        }
         let add: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
             kSecAttrLabel as String: certLabel,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueRef as String: cert
         ]
         SecItemAdd(add as CFDictionary, nil)
@@ -257,8 +276,8 @@ final class MeshIdentity {
         ]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecSuccess, let ref = result {
-            return (ref as! SecIdentity)
+        if status == errSecSuccess, let ref = result, CFGetTypeID(ref) == SecIdentityGetTypeID() {
+            return unsafeBitCast(ref, to: SecIdentity.self)
         }
         throw NSError(domain: "Identity", code: 5, userInfo: [NSLocalizedDescriptionKey: "SecIdentity unavailable (status \(status))"])
     }
@@ -523,6 +542,13 @@ enum EndToEndCrypto {
         return Data(CanonicalJson.stringArray(items).utf8)
     }
 
+    private static func keysEqual(_ a: SecKey?, _ b: SecKey?) -> Bool {
+        guard let a, let b,
+              let da = SecKeyCopyExternalRepresentation(a, nil) as Data?,
+              let db = SecKeyCopyExternalRepresentation(b, nil) as Data? else { return false }
+        return da == db
+    }
+
     static func seal(_ p: MessagePacket, signingKey: SecKey, recipientKey: SecKey) throws -> MessagePacket {
         guard p.control == nil, p.payload.utf8.count <= 2000 else {
             throw NSError(domain: "E2E", code: 1, userInfo: [NSLocalizedDescriptionKey: "Message exceeds 2000 bytes"])
@@ -533,6 +559,11 @@ enum EndToEndCrypto {
                 throw NSError(domain: "E2E", code: 2, userInfo: [NSLocalizedDescriptionKey: "Group ACK disallowed"])
             }
             try grp.verify(sender: p.sourceId, recipient: p.destinationId)
+            if grp.kind != "removed" {
+                guard keysEqual(grp.chat.member(p.destinationId)?.wrappingPublicKey(), recipientKey) else {
+                    throw NSError(domain: "E2E", code: 2, userInfo: [NSLocalizedDescriptionKey: "Group recipient key mismatch"])
+                }
+            }
             plain = CanonicalJson.encode(GroupBody(context: grp, text: p.payload))
         } else {
             plain = Data(p.payload.utf8)
@@ -606,12 +637,17 @@ enum EndToEndCrypto {
             }
             let body = try JSONDecoder().decode(GroupBody.self, from: plain)
             try body.context.verify(sender: p.sourceId, recipient: p.destinationId)
+            guard keysEqual(body.context.chat.member(p.sourceId)?.signingPublicKey(), senderKey) else {
+                throw NSError(domain: "E2E", code: 10, userInfo: [NSLocalizedDescriptionKey: "Group sender key mismatch"])
+            }
             guard body.text.utf8.count <= 2000 else {
                 throw NSError(domain: "E2E", code: 10, userInfo: [NSLocalizedDescriptionKey: "Group text too large"])
             }
             var out = p
             out.payload = body.text
             out.group = body.context
+            out.voice = nil
+            out.voiceAudio = nil
             return out
         }
 
@@ -620,6 +656,8 @@ enum EndToEndCrypto {
         }
         var out = p
         out.payload = text
+        out.voice = nil
+        out.voiceAudio = nil
         return out
     }
 }

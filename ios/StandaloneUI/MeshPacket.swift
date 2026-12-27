@@ -30,6 +30,36 @@ struct BleHandshake: Codable, Equatable {
     var isRelayCapable: Bool = true
     var profile: String? = nil
 
+    init(
+        type: String = "HANDSHAKE",
+        protocolVersion: Int = 2,
+        nodeId: String,
+        displayName: String,
+        isRelayCapable: Bool = true,
+        profile: String? = nil
+    ) {
+        self.type = type
+        self.protocolVersion = protocolVersion
+        self.nodeId = nodeId
+        self.displayName = displayName
+        self.isRelayCapable = isRelayCapable
+        self.profile = profile
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "HANDSHAKE"
+        protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 1
+        nodeId = try c.decode(String.self, forKey: .nodeId)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        isRelayCapable = try c.decodeIfPresent(Bool.self, forKey: .isRelayCapable) ?? true
+        profile = try c.decodeIfPresent(String.self, forKey: .profile)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, protocolVersion, nodeId, displayName, isRelayCapable, profile
+    }
+
     func toData() -> Data {
         CanonicalJson.encode(self)
     }
@@ -58,6 +88,88 @@ struct RouteControl: Codable, Equatable {
     var name: String = ""
     var unreachable: [String: Int64] = [:]
     var profile: String? = nil
+
+    init(
+        kind: String,
+        origin: String,
+        destination: String = "",
+        requestId: String = UUID().uuidString,
+        sequence: Int64 = 0,
+        destinationSequence: Int64 = -1,
+        hops: Int = 0,
+        ttl: Int = 16,
+        name: String = "",
+        unreachable: [String: Int64] = [:],
+        profile: String? = nil
+    ) {
+        self.kind = kind
+        self.origin = origin
+        self.destination = destination
+        self.requestId = requestId
+        self.sequence = sequence
+        self.destinationSequence = destinationSequence
+        self.hops = hops
+        self.ttl = ttl
+        self.name = name
+        self.unreachable = unreachable
+        self.profile = profile
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        origin = try c.decode(String.self, forKey: .origin)
+        destination = try c.decodeIfPresent(String.self, forKey: .destination) ?? ""
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? UUID().uuidString
+        sequence = try c.decodeIfPresent(Int64.self, forKey: .sequence) ?? 0
+        destinationSequence = try c.decodeIfPresent(Int64.self, forKey: .destinationSequence) ?? -1
+        hops = try c.decodeIfPresent(Int.self, forKey: .hops) ?? 0
+        ttl = try c.decodeIfPresent(Int.self, forKey: .ttl) ?? 16
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        unreachable = try c.decodeIfPresent([String: Int64].self, forKey: .unreachable) ?? [:]
+        profile = try c.decodeIfPresent(String.self, forKey: .profile)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, origin, destination, requestId, sequence, destinationSequence
+        case hops, ttl, name, unreachable, profile
+    }
+}
+
+// MARK: - VoicePayloadMetadata (matches Android SecureVoicePayload.kt for lossless multi-hop relay)
+
+struct VoicePayloadMetadata: Codable, Equatable {
+    var version: Int = 1
+    var transferId: String
+    var sourceId: String
+    var destinationId: String
+    var conversationId: String
+    var createdAt: Int64
+    var durationMs: Int64
+    var audioBytes: Int
+    var codec: String = "audio/mp4;codecs=mp4a.40.2"
+    var chunkBytes: Int = 1024
+    var chunkCount: Int
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        transferId = try c.decode(String.self, forKey: .transferId)
+        sourceId = try c.decode(String.self, forKey: .sourceId)
+        destinationId = try c.decode(String.self, forKey: .destinationId)
+        conversationId = try c.decode(String.self, forKey: .conversationId)
+        createdAt = try c.decode(Int64.self, forKey: .createdAt)
+        durationMs = try c.decode(Int64.self, forKey: .durationMs)
+        audioBytes = try c.decode(Int.self, forKey: .audioBytes)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "audio/mp4;codecs=mp4a.40.2"
+        chunkBytes = try c.decodeIfPresent(Int.self, forKey: .chunkBytes) ?? 1024
+        chunkCount = try c.decode(Int.self, forKey: .chunkCount)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, transferId, sourceId, destinationId, conversationId
+        case createdAt, durationMs, audioBytes, codec, chunkBytes, chunkCount
+    }
 }
 
 // MARK: - MessagePacket (wire-compatible with Android MessagePacket.kt)
@@ -80,6 +192,8 @@ struct MessagePacket: Codable, Identifiable, Equatable {
     var ackFor: String? = nil
     var returnPath: [String] = []
     var senderProfile: String? = nil
+    var voice: VoicePayloadMetadata? = nil
+    var voiceAudio: String? = nil
     var group: GroupContext? = nil
     var channel: ChannelEnvelope? = nil
 
@@ -118,6 +232,8 @@ struct MessagePacket: Codable, Identifiable, Equatable {
         ackFor: String? = nil,
         returnPath: [String] = [],
         senderProfile: String? = nil,
+        voice: VoicePayloadMetadata? = nil,
+        voiceAudio: String? = nil,
         group: GroupContext? = nil,
         channel: ChannelEnvelope? = nil
     ) {
@@ -136,6 +252,8 @@ struct MessagePacket: Codable, Identifiable, Equatable {
         self.ackFor = ackFor
         self.returnPath = returnPath
         self.senderProfile = senderProfile
+        self.voice = voice
+        self.voiceAudio = voiceAudio
         self.group = group
         self.channel = channel
     }
@@ -157,6 +275,8 @@ struct MessagePacket: Codable, Identifiable, Equatable {
         ackFor = try c.decodeIfPresent(String.self, forKey: .ackFor)
         returnPath = try c.decodeIfPresent([String].self, forKey: .returnPath) ?? []
         senderProfile = try c.decodeIfPresent(String.self, forKey: .senderProfile)
+        voice = try c.decodeIfPresent(VoicePayloadMetadata.self, forKey: .voice)
+        voiceAudio = try c.decodeIfPresent(String.self, forKey: .voiceAudio)
         group = try c.decodeIfPresent(GroupContext.self, forKey: .group)
         channel = try c.decodeIfPresent(ChannelEnvelope.self, forKey: .channel)
     }
@@ -164,7 +284,7 @@ struct MessagePacket: Codable, Identifiable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case messageId, sourceId, sourceName, destinationId, destinationName
         case payload, ttl, hopCount, timestamp, routeHistory, previousHopId
-        case control, ackFor, returnPath, senderProfile, group, channel
+        case control, ackFor, returnPath, senderProfile, voice, voiceAudio, group, channel
     }
 }
 
@@ -199,14 +319,16 @@ struct LocationPin: Identifiable, Codable, Equatable {
         return encoded.isEmpty ? base : "\(base)?q=\(encoded)"
     }
 
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
     func shortCoordinates() -> String {
-        String(format: "%.5f, %.5f", latitude, longitude)
+        String(format: "%.5f, %.5f", locale: Self.posixLocale, latitude, longitude)
     }
 
     func formattedCoordinates() -> String {
         let ns = latitude >= 0 ? "N" : "S"
         let ew = longitude >= 0 ? "E" : "W"
-        return String(format: "%.6f° %@, %.6f° %@", abs(latitude), ns, abs(longitude), ew)
+        return String(format: "%.6f° %@, %.6f° %@", locale: Self.posixLocale, abs(latitude), ns, abs(longitude), ew)
     }
 
     func previewText() -> String {
@@ -260,7 +382,7 @@ struct LocationPin: Identifiable, Codable, Equatable {
     }
 
     private static func formatCoord(_ value: Double) -> String {
-        var s = String(format: "%.6f", value)
+        var s = String(format: "%.6f", locale: posixLocale, value)
         while s.contains(".") && s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return (s == "-0" || s.isEmpty) ? "0" : s
@@ -298,6 +420,21 @@ struct ReadReceipt: Codable, Equatable {
 
     var ids: [String]
     var readAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+
+    init(ids: [String], readAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        self.ids = ids
+        self.readAt = readAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ids = try c.decode([String].self, forKey: .ids)
+        readAt = try c.decodeIfPresent(Int64.self, forKey: .readAt) ?? Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ids, readAt
+    }
 
     func encode() -> String? {
         var seen = Set<String>()

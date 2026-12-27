@@ -23,6 +23,39 @@ struct ChannelEnvelope: Codable, Equatable {
     var iv: String = ""
     var body: String = ""
     var signature: String = ""
+
+    init(
+        version: Int = 1,
+        topicId: String,
+        channelName: String = "",
+        encrypted: Bool = false,
+        iv: String = "",
+        body: String = "",
+        signature: String = ""
+    ) {
+        self.version = version
+        self.topicId = topicId
+        self.channelName = channelName
+        self.encrypted = encrypted
+        self.iv = iv
+        self.body = body
+        self.signature = signature
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        topicId = try c.decode(String.self, forKey: .topicId)
+        channelName = try c.decodeIfPresent(String.self, forKey: .channelName) ?? ""
+        encrypted = try c.decodeIfPresent(Bool.self, forKey: .encrypted) ?? false
+        iv = try c.decodeIfPresent(String.self, forKey: .iv) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        signature = try c.decodeIfPresent(String.self, forKey: .signature) ?? ""
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, topicId, channelName, encrypted, iv, body, signature
+    }
 }
 
 enum ChannelCodec {

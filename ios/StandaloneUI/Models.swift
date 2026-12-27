@@ -109,25 +109,52 @@ final class DemoStore: ObservableObject {
     private var aodv: AodvEngine!
     weak var transport: CoreBluetoothTransport?
     private var tickTimer: Timer?
-    private var canSave = true
     private var isBootstrapped = false
 
     private static let historyKey = "conversations.v2"
     private static let deletedKey = "deleted.wireIds.v2"
     private var deletedWireIDs: Set<String> = []
+    private var consumedAcks: [String: Int64] = [:]
+
+    private struct GroupFanoutState {
+        let total: Int
+        var delivered: Set<String> = []
+        var failed: Set<String> = []
+    }
+    private var groupFanoutStates: [String: GroupFanoutState] = [:]
+    private var fanoutChildToParent: [String: String] = [:]
 
     init() {
         let nodeId = localNodeID()
         self.groupStore = GroupStore(storage: groupVault, owner: nodeId)
         self.channelStore = ChannelStore(storage: channelVault, owner: nodeId)
+        wireVaultErrors()
         loadHistory()
         refreshSecurityState()
         seedDefaultChannels()
         isBootstrapped = true
     }
 
+    private func wireVaultErrors() {
+        let handler: (String) -> Void = { [weak self] msg in
+            Task { @MainActor in
+                self?.persistenceError = msg
+            }
+        }
+        journalVault.onError = handler
+        groupVault.onError = handler
+        channelVault.onError = handler
+        if let err = journalVault.lastError ?? groupVault.lastError ?? channelVault.lastError {
+            persistenceError = err
+        }
+    }
+
     func attach(transport: CoreBluetoothTransport) {
         self.transport = transport
+        configureAodv(for: transport)
+    }
+
+    private func configureAodv(for transport: CoreBluetoothTransport) {
         let nodeId = localNodeID()
         let name = localProfileName()
         let about = localProfileAbout()
@@ -137,17 +164,36 @@ final class DemoStore: ObservableObject {
             id: nodeId,
             name: name,
             profile: signedProfile,
-            transmit: { [weak transport] peerId, packet in
-                guard let transport else { return false }
-                var result = false
-                if Thread.isMainThread {
-                    result = MainActor.assumeIsolated { transport.sendPacket(packet, toNodeId: peerId) }
-                } else {
-                    DispatchQueue.main.sync {
-                        result = transport.sendPacket(packet, toNodeId: peerId)
+            transmit: { [weak self, weak transport] peerId, packet in
+                guard let self, let transport else { return false }
+                let sendBlock: () -> Bool = {
+                    let localId = self.localNodeID()
+                    var outgoing = packet
+                    let isChannelBroadcast = outgoing.destinationId == ChannelCodec.broadcastDestination && outgoing.channel != nil
+                    if !isChannelBroadcast && outgoing.control == nil && outgoing.sourceId == localId && outgoing.ackFor != nil {
+                        // Match Android MeshRepository.kt: destination ACKs must be E2E-encrypted & signed.
+                        guard let recipientCard = self.identity.linkCard(outgoing.destinationId),
+                              let wrapPub = recipientCard.wrappingPublicKey(),
+                              let signingKey = try? self.identity.signingKey(),
+                              let sealedAck = try? EndToEndCrypto.seal(outgoing, signingKey: signingKey, recipientKey: wrapPub) else {
+                            return false
+                        }
+                        outgoing = sealedAck
                     }
+                    if outgoing.control == nil && outgoing.sourceId == localId && outgoing.senderProfile == nil {
+                        outgoing.senderProfile = (try? self.identity.profile(
+                            id: localId,
+                            name: self.localProfileName(),
+                            about: self.localProfileAbout()
+                        ))?.export()
+                    }
+                    return transport.sendPacket(outgoing, toNodeId: peerId)
                 }
-                return result
+                if Thread.isMainThread {
+                    return MainActor.assumeIsolated { sendBlock() }
+                } else {
+                    return DispatchQueue.main.sync { sendBlock() }
+                }
             },
             delivered: { [weak self] packet in
                 Task { @MainActor in self?.handleAodvDelivered(packet) }
@@ -178,8 +224,7 @@ final class DemoStore: ObservableObject {
             self?.activeRoutes = self?.aodv.snapshot() ?? []
         }
         transport.onPacketReceived = { [weak self] packet, fromId in
-            self?.aodv.receive(packet, from: fromId)
-            self?.activeRoutes = self?.aodv.snapshot() ?? []
+            self?.handleTransportPacket(packet, from: fromId)
         }
         transport.onPacketSent = { [weak self] msgId in
             self?.aodv.transmitted(msgId)
@@ -195,14 +240,34 @@ final class DemoStore: ObservableObject {
     }
 
     func syncLocalProfile(nodeId: String? = nil, name: String, about: String) {
+        let previousId = localNodeID()
         if let nodeId, !nodeId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             UserDefaults.standard.set(nodeId.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "localNodeID")
         }
         let id = localNodeID()
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "iPhone" : name.trimmingCharacters(in: .whitespacesAndNewlines)
         transport?.updateProfile(nodeId: id, name: cleanName, about: about)
+
+        if id != previousId || aodv?.id != id {
+            // Re-scope stores and AODV engine to the updated Mesh ID (e.g. customized during onboarding).
+            self.groupStore = GroupStore(storage: groupVault, owner: id)
+            self.channelStore = ChannelStore(storage: channelVault, owner: id)
+            seedDefaultChannels()
+            if let transport {
+                configureAodv(for: transport)
+            }
+            refreshSecurityState()
+            return
+        }
+
         let profileJson = (try? identity.profile(id: id, name: cleanName, about: about))?.export()
         aodv?.rename(displayName: cleanName, signedProfile: profileJson)
+    }
+
+    func isGroupReadOnly(_ groupID: String?) -> Bool {
+        guard let groupID else { return false }
+        if groupStore.removed().contains(groupID) { return true }
+        return groupStore.exit(groupID, member: localNodeID()).left
     }
 
     // MARK: - Local Identity & Pairing
@@ -451,20 +516,30 @@ final class DemoStore: ObservableObject {
 
         if conversation.kind == .group, let gid = conversation.groupID,
            let chat = groupStore.chats().first(where: { $0.id == gid }) {
+            if isGroupReadOnly(gid) {
+                updateMessageStatus(wireId: wireID, status: "Failed: you are no longer in this group")
+                return
+            }
             let ownExit = groupStore.exit(gid, member: localNodeID())
             let ctx = GroupContext(
                 chat: chat,
                 messageId: UUID().uuidString.lowercased(),
                 kind: "message",
-                exitCount: ownExit.left ? 0 : ownExit.count,
-                exitToken: ownExit.left ? "" : ownExit.token
+                exitCount: ownExit.count,
+                exitToken: ownExit.token
             )
-            var sentAny = false
-            for sp in chat.members where sp.profile.card.id != localNodeID() {
-                sendEncryptedUnicast(to: sp.profile.card.id, name: sp.profile.card.name, messageId: wireID + "-" + sp.profile.card.id.prefix(6), payload: payload, group: ctx)
-                sentAny = true
+            let recipients = chat.members.filter { $0.profile.card.id != localNodeID() }
+            guard !recipients.isEmpty else {
+                updateMessageStatus(wireId: wireID, status: "No other members")
+                return
             }
-            updateMessageStatus(wireId: wireID, status: sentAny ? "Sending to group" : "No other members")
+            groupFanoutStates[wireID] = GroupFanoutState(total: recipients.count)
+            updateMessageStatus(wireId: wireID, status: "Sending to group")
+            for sp in recipients {
+                let childId = "\(wireID)-\(sp.profile.card.id.prefix(6))"
+                fanoutChildToParent[childId] = wireID
+                sendEncryptedUnicast(to: sp.profile.card.id, name: sp.profile.card.name, messageId: childId, payload: payload, group: ctx)
+            }
             return
         }
 
@@ -501,6 +576,99 @@ final class DemoStore: ObservableObject {
         }
     }
 
+    private func consumeAck(sourceId: String, messageId: String, nowMs: Int64) -> Bool {
+        consumedAcks = consumedAcks.filter { $0.value > nowMs }
+        let key = "\(sourceId.count):\(sourceId)\(messageId)"
+        if consumedAcks[key] != nil { return false }
+        if consumedAcks.count >= 2048, let first = consumedAcks.keys.first {
+            consumedAcks.removeValue(forKey: first)
+        }
+        consumedAcks[key] = nowMs + MeshProtocol.e2eLifetimeMs + 30_000
+        return true
+    }
+
+    /// Pre-AODV security gate matching Android MeshRepository.handleIncomingPacket:
+    /// validates routeHistory, ANNOUNCE profiles, channel broadcast signatures before flooding,
+    /// and decrypts/verifies E2E unicast packets & ACKs (with replay protection).
+    private func handleTransportPacket(_ packet: MessagePacket, from fromId: String) {
+        guard identity.linkCard(fromId) != nil, let engine = aodv else { return }
+        let localId = localNodeID()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        do {
+            if packet.control == nil {
+                guard packet.routeHistory.first == packet.sourceId,
+                      packet.routeHistory.last == fromId,
+                      packet.routeHistory.count == packet.hopCount + 1,
+                      Set(packet.routeHistory).count == packet.routeHistory.count else {
+                    throw NSError(domain: "Security", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid routeHistory invariant"])
+                }
+            }
+
+            if let ann = packet.control, ann.kind == "ANNOUNCE", ann.origin != localId {
+                if let profileStr = ann.profile {
+                    let signed = try SignedProfile.parse(profileStr)
+                    guard signed.profile.card.id == ann.origin, let localCard = ownPeerCard() else {
+                        throw NSError(domain: "Security", code: 2, userInfo: [NSLocalizedDescriptionKey: "ANNOUNCE profile mismatch"])
+                    }
+                    _ = try identity.learn(signed, local: localCard)
+                    refreshSecurityState()
+                } else {
+                    guard identity.linkCard(ann.origin) != nil else {
+                        throw NSError(domain: "Security", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unknown ANNOUNCE origin"])
+                    }
+                }
+            }
+
+            let isChannelBroadcast = packet.control == nil && packet.destinationId == ChannelCodec.broadcastDestination && packet.channel != nil
+            if isChannelBroadcast && packet.sourceId != localId {
+                if let spStr = packet.senderProfile, let localCard = ownPeerCard() {
+                    let signed = try SignedProfile.parse(spStr)
+                    guard signed.profile.card.id == packet.sourceId else {
+                        throw NSError(domain: "Security", code: 4, userInfo: [NSLocalizedDescriptionKey: "Channel senderProfile mismatch"])
+                    }
+                    _ = try identity.learn(signed, local: localCard)
+                    refreshSecurityState()
+                }
+                guard let senderCard = identity.linkCard(packet.sourceId),
+                      let senderPub = senderCard.signingPublicKey(),
+                      ChannelCodec.verifyWireSignature(packet, senderKey: senderPub, nowMs: nowMs) else {
+                    throw NSError(domain: "Security", code: 5, userInfo: [NSLocalizedDescriptionKey: "Invalid channel broadcast signature"])
+                }
+            }
+
+            var incoming = packet
+            if packet.control == nil && packet.destinationId == localId {
+                if let spStr = packet.senderProfile, let localCard = ownPeerCard() {
+                    let signed = try SignedProfile.parse(spStr)
+                    guard signed.profile.card.id == packet.sourceId else {
+                        throw NSError(domain: "Security", code: 6, userInfo: [NSLocalizedDescriptionKey: "Packet senderProfile mismatch"])
+                    }
+                    _ = try identity.learn(signed, local: localCard)
+                    refreshSecurityState()
+                }
+                guard let senderCard = identity.linkCard(packet.sourceId),
+                      let senderPub = senderCard.signingPublicKey() else {
+                    throw NSError(domain: "Security", code: 7, userInfo: [NSLocalizedDescriptionKey: "Unknown sender key"])
+                }
+                let privWrap = try identity.decryptingKey()
+                var opened = try EndToEndCrypto.open(packet, recipientKey: privWrap, senderKey: senderPub, nowMs: nowMs)
+                if packet.ackFor != nil {
+                    guard consumeAck(sourceId: packet.sourceId, messageId: packet.messageId, nowMs: nowMs) else {
+                        throw NSError(domain: "Security", code: 8, userInfo: [NSLocalizedDescriptionKey: "Replayed ACK"])
+                    }
+                }
+                opened.senderProfile = nil
+                incoming = opened
+            }
+
+            engine.receive(incoming, from: fromId)
+            activeRoutes = engine.snapshot()
+        } catch {
+            transport?.emitLog("SECURITY", "Rejected inbound packet from \(fromId.prefix(8)): \(error.localizedDescription)", .warning)
+        }
+    }
+
     private func handleLearnedPeer(id: String, name: String, profileJson: String?) {
         if let profileJson, let local = ownPeerCard(),
            let sp = try? SignedProfile.parse(profileJson) {
@@ -514,7 +682,7 @@ final class DemoStore: ObservableObject {
         guard !identity.blocked().contains(packet.sourceId) else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        // Channel broadcast
+        // Channel broadcast (wire signature already verified in handleTransportPacket)
         if packet.destinationId == ChannelCodec.broadcastDestination, packet.channel != nil {
             guard let senderCard = identity.linkCard(packet.sourceId),
                   let senderPub = senderCard.signingPublicKey(),
@@ -534,17 +702,13 @@ final class DemoStore: ObservableObject {
             return
         }
 
-        // Unicast / Group E2E packet
-        guard let senderCard = identity.participant(packet.sourceId),
-              let senderPub = senderCard.signingPublicKey(),
-              let privWrap = try? identity.decryptingKey(),
-              let opened = try? EndToEndCrypto.open(packet, recipientKey: privWrap, senderKey: senderPub, nowMs: nowMs) else {
-            transport?.emitLog("SECURITY", "Dropped packet from \(packet.sourceId.prefix(8)) (E2E/signature check failed)", .warning)
+        // Unicast / Group E2E packet (already opened and verified in handleTransportPacket)
+        guard let senderCard = identity.participant(packet.sourceId) else {
             return
         }
 
         // Read receipt?
-        if let receipt = ReadReceipt.parse(opened.payload) {
+        if let receipt = ReadReceipt.parse(packet.payload) {
             for wid in receipt.ids {
                 markMessageRead(wireId: wid)
             }
@@ -552,19 +716,25 @@ final class DemoStore: ObservableObject {
         }
 
         // Group message?
-        if let grp = opened.group {
-            guard groupStore.canReceive(grp, sender: opened.sourceId, blocked: identity.blocked()) else { return }
-            try? groupStore.remember(grp.chat)
-            groupStore.applyEvent(grp, sender: opened.sourceId)
+        if let grp = packet.group {
+            guard !deletedWireIDs.contains(grp.messageId) else { return }
+            guard groupStore.canReceive(grp, sender: packet.sourceId, blocked: identity.blocked()) else { return }
+            do {
+                try groupStore.remember(grp.chat)
+            } catch {
+                transport?.emitLog("SECURITY", "Rejected invalid group state update: \(error.localizedDescription)", .warning)
+                return
+            }
+            groupStore.applyEvent(grp, sender: packet.sourceId)
             refreshSecurityState()
             appendIncoming(
                 kind: .group,
                 convoKey: grp.chat.id,
                 displayName: grp.chat.name,
-                senderName: opened.sourceName,
-                senderId: opened.sourceId,
-                wireID: opened.messageId,
-                payload: opened.payload,
+                senderName: packet.sourceName.isEmpty ? senderCard.name : packet.sourceName,
+                senderId: packet.sourceId,
+                wireID: grp.messageId,
+                payload: packet.payload,
                 groupID: grp.chat.id
             )
             return
@@ -573,12 +743,12 @@ final class DemoStore: ObservableObject {
         // 1:1 Direct message
         appendIncoming(
             kind: .chat,
-            convoKey: opened.sourceId,
-            displayName: opened.sourceName.isEmpty ? senderCard.name : opened.sourceName,
-            senderName: opened.sourceName.isEmpty ? senderCard.name : opened.sourceName,
-            senderId: opened.sourceId,
-            wireID: opened.messageId,
-            payload: opened.payload,
+            convoKey: packet.sourceId,
+            displayName: packet.sourceName.isEmpty ? senderCard.name : packet.sourceName,
+            senderName: packet.sourceName.isEmpty ? senderCard.name : packet.sourceName,
+            senderId: packet.sourceId,
+            wireID: packet.messageId,
+            payload: packet.payload,
             groupID: nil
         )
     }
@@ -632,6 +802,33 @@ final class DemoStore: ObservableObject {
     }
 
     private func updateMessageStatus(wireId: String, status: String) {
+        if let parentId = fanoutChildToParent[wireId], var state = groupFanoutStates[parentId] {
+            if status.hasPrefix("Delivered") {
+                state.delivered.insert(wireId)
+                state.failed.remove(wireId)
+            } else if status.hasPrefix("Failed") {
+                state.failed.insert(wireId)
+            }
+            groupFanoutStates[parentId] = state
+            let aggregated: String
+            if state.delivered.count == state.total {
+                aggregated = "Delivered"
+            } else if !state.delivered.isEmpty {
+                aggregated = "Delivered (\(state.delivered.count)/\(state.total))"
+            } else if state.failed.count == state.total {
+                aggregated = status
+            } else if status.hasPrefix("Sending") {
+                aggregated = "Sending to group"
+            } else {
+                return
+            }
+            applyDirectMessageStatus(wireId: parentId, status: aggregated)
+            return
+        }
+        applyDirectMessageStatus(wireId: wireId, status: status)
+    }
+
+    private func applyDirectMessageStatus(wireId: String, status: String) {
         for ci in conversations.indices {
             if let mi = conversations[ci].messages.firstIndex(where: { $0.wireID == wireId && $0.outgoing }) {
                 if conversations[ci].messages[mi].readStatus == .read && !status.hasPrefix("Read") { return }
@@ -723,10 +920,17 @@ final class DemoStore: ObservableObject {
         conversations[index].unreadCount = count
     }
 
-    func updateChannel(_ id: UUID, name: String, description: String) {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty, let index = conversations.firstIndex(where: { $0.id == id && $0.kind == .channel }) else { return }
-        conversations[index].name = cleanName
+    func updateChannel(_ id: UUID, name: String, description: String) throws {
+        guard let index = conversations.firstIndex(where: { $0.id == id && $0.kind == .channel }) else { return }
+        let normalized = try ChannelCodec.normalizeName(name)
+        let oldName = conversations[index].name
+        let passphrase = conversations[index].channelPassphrase ?? ""
+        if oldName.lowercased() != normalized.lowercased() {
+            channelStore.leave(name: oldName)
+            _ = try channelStore.join(rawName: normalized, passphrase: passphrase)
+            refreshSecurityState()
+        }
+        conversations[index].name = normalized
         conversations[index].channelDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -777,7 +981,7 @@ final class DemoStore: ObservableObject {
     }
 
     private func save() {
-        guard isBootstrapped, canSave else { return }
+        guard isBootstrapped else { return }
         journalVault.put(Self.historyKey, CanonicalJson.encodeString(conversations))
     }
 }

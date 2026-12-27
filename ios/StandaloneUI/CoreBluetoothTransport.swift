@@ -65,11 +65,19 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
     private var rxCharacteristic: CBMutableCharacteristic?
     private var serviceAdded = false
     private var transferCounter: UInt32 = 0
+    private var healthTimer: Timer?
+    private var lastScanRefresh: Date = .distantPast
 
-    // Per-peer sessions keyed by CoreBluetooth identifier
-    private final class Session {
+    private struct SessionKey: Hashable {
         let uuid: UUID
         let viaCentral: Bool
+    }
+
+    // Per-peer sessions keyed by (CoreBluetooth identifier, role) so simultaneous Central + Peripheral links never collide
+    private final class Session {
+        let key: SessionKey
+        var uuid: UUID { key.uuid }
+        var viaCentral: Bool { key.viaCentral }
         var peripheral: CBPeripheral?
         var txChar: CBCharacteristic?
         var central: CBCentral?
@@ -77,20 +85,23 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
         var displayName: String?
         var card: PeerCard?
         var isReady = false
+        let createdAt = Date()
         let assembler = FragmentAssembler()
         var tls: SecureTransportTlsPipe?
         var sendQueue: [Data] = []
         var writeInFlight = false
+        var writeStartedAt: Date?
         var lastTxMessageIds: [String] = []
-        init(uuid: UUID, viaCentral: Bool) {
-            self.uuid = uuid
-            self.viaCentral = viaCentral
+        var rateWindowStart: TimeInterval = 0
+        var rateWindowCount = 0
+        init(key: SessionKey) {
+            self.key = key
         }
     }
 
-    private var sessions: [UUID: Session] = [:]
+    private var sessions: [SessionKey: Session] = [:]
     private var peripherals: [UUID: CBPeripheral] = [:]
-    private var nodeIdToUUID: [String: UUID] = [:]
+    private var nodeIdToSession: [String: SessionKey] = [:]
     private var peerInfo: [String: ConnectedPeer] = [:]
     private var autoDialCooldown: [UUID: Date] = [:]
 
@@ -127,25 +138,32 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
         } else if peripheralManager?.state == .poweredOn {
             setupServiceAndAdvertise()
         }
+        startHealthWatchdog()
     }
 
     func stop() {
         isRunning = false
+        healthTimer?.invalidate()
+        healthTimer = nil
         centralManager?.stopScan()
         peripheralManager?.stopAdvertising()
+        let disconnectedNodeIds = Array(peerInfo.keys)
         for session in sessions.values {
             session.tls?.close()
             if let p = session.peripheral { centralManager?.cancelPeripheralConnection(p) }
         }
         sessions.removeAll()
         peripherals.removeAll()
-        nodeIdToUUID.removeAll()
+        nodeIdToSession.removeAll()
         peerInfo.removeAll()
         autoDialCooldown.removeAll()
         discoveredPeers.removeAll()
         connectedPeers.removeAll()
         bluetoothStatusText = "Stopped"
         emitLog("BLE-STOP", "BLE transport stopped.", .info)
+        for nodeId in disconnectedNodeIds {
+            onPeerDisconnected?(nodeId)
+        }
     }
 
     func connect(to peer: DiscoveredPeer) {
@@ -155,14 +173,14 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
     }
 
     func disconnect(peer: ConnectedPeer) {
-        guard let uuid = nodeIdToUUID[peer.id] else { return }
-        teardownSession(uuid, reason: "manual_disconnect")
+        guard let key = nodeIdToSession[peer.id] else { return }
+        teardownSession(key, reason: "manual_disconnect")
     }
 
     @discardableResult
     func sendPacket(_ packet: MessagePacket, toNodeId nodeId: String) -> Bool {
-        guard let uuid = nodeIdToUUID[nodeId],
-              let session = sessions[uuid],
+        guard let key = nodeIdToSession[nodeId],
+              let session = sessions[key],
               session.isReady,
               let tls = session.tls else {
             return false
@@ -171,24 +189,17 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
             let bytes = packet.toData()
             session.lastTxMessageIds.append(packet.messageId)
             try tls.send(bytes)
-            if session.sendQueue.isEmpty && !session.writeInFlight {
-                session.lastTxMessageIds.removeAll { $0 == packet.messageId }
+            if session.sendQueue.isEmpty && !session.writeInFlight,
+               let idx = session.lastTxMessageIds.firstIndex(of: packet.messageId) {
+                session.lastTxMessageIds.remove(at: idx)
                 onPacketSent?(packet.messageId)
             }
             return true
         } catch {
             emitLog("BLE-ERROR", "TLS send failed to \(nodeId): \(error.localizedDescription)", .error)
-            teardownSession(uuid, reason: "tls_send_failed")
+            teardownSession(key, reason: "tls_send_failed")
             return false
         }
-    }
-
-    func broadcastPacket(_ packet: MessagePacket, excluding: Set<String> = []) -> Int {
-        var count = 0
-        for id in peerInfo.keys where !excluding.contains(id) {
-            if sendPacket(packet, toNodeId: id) { count += 1 }
-        }
-        return count
     }
 
     // MARK: - TLS Session Lifecycle
@@ -197,7 +208,7 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
         guard session.tls == nil else { return }
         do {
             let secId = try identity.secIdentity()
-            let uuid = session.uuid
+            let key = session.key
             let pipe = try SecureTransportTlsPipe(
                 identity: secId,
                 isClient: session.viaCentral,
@@ -207,13 +218,13 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
                 },
                 onWireSend: { [weak self] tlsBytes in
                     guard let self else { return false }
-                    return self.enqueueTlsBytes(tlsBytes, for: uuid)
+                    return self.enqueueTlsBytes(tlsBytes, for: key)
                 },
                 onAuthenticated: { [weak self] _ in
-                    self?.sendHello(for: uuid)
+                    self?.sendHello(for: key)
                 },
                 onMessageReceived: { [weak self] appBytes in
-                    self?.handleDecryptedMessage(appBytes, for: uuid)
+                    self?.handleDecryptedMessage(appBytes, for: key)
                 }
             )
             session.tls = pipe
@@ -221,12 +232,12 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
             try pipe.begin()
         } catch {
             emitLog("SECURITY", "TLS init failed: \(error.localizedDescription)", .error)
-            teardownSession(session.uuid, reason: "tls_init_failed")
+            teardownSession(session.key, reason: "tls_init_failed")
         }
     }
 
-    private func sendHello(for uuid: UUID) {
-        guard let session = sessions[uuid], let tls = session.tls else { return }
+    private func sendHello(for key: SessionKey) {
+        guard let session = sessions[key], let tls = session.tls else { return }
         do {
             let signedProfile = try identity.profile(id: localNodeId, name: localName, about: localAbout)
             let hello = BleHandshake(
@@ -241,12 +252,12 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
             emitLog("HANDSHAKE", "Sent Handshake v2 with signed profile", .info)
         } catch {
             emitLog("SECURITY", "Handshake send failed: \(error.localizedDescription)", .error)
-            teardownSession(uuid, reason: "hello_send_failed")
+            teardownSession(key, reason: "hello_send_failed")
         }
     }
 
-    private func handleDecryptedMessage(_ bytes: Data, for uuid: UUID) {
-        guard let session = sessions[uuid] else { return }
+    private func handleDecryptedMessage(_ bytes: Data, for key: SessionKey) {
+        guard let session = sessions[key] else { return }
         if !session.isReady {
             do {
                 guard let hello = BleHandshake.fromData(bytes),
@@ -255,14 +266,14 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
                 }
                 let localCard = try identity.own(id: localNodeId, name: localName)
                 let pin = try identity.authenticateHello(hello, peerCertDer: peerDer, local: localCard, expectedId: nil)
-                if let oldUUID = nodeIdToUUID[pin.id], oldUUID != uuid {
-                    teardownSession(oldUUID, reason: "rotated_session")
+                if let oldKey = nodeIdToSession[pin.id], oldKey != key {
+                    teardownSession(oldKey, reason: "rotated_session")
                 }
                 session.nodeId = pin.id
                 session.displayName = pin.name
                 session.card = pin
                 session.isReady = true
-                nodeIdToUUID[pin.id] = uuid
+                nodeIdToSession[pin.id] = key
                 let peer = ConnectedPeer(id: pin.id, displayName: pin.name, fingerprint: pin.fingerprint(), viaCentral: session.viaCentral)
                 peerInfo[pin.id] = peer
                 connectedPeers = peerInfo.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
@@ -271,8 +282,20 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
                 onPeerConnected?(peer)
             } catch {
                 emitLog("SECURITY", "Peer authentication failed: \(error.localizedDescription)", .error)
-                teardownSession(uuid, reason: "auth_failed")
+                teardownSession(key, reason: "auth_failed")
             }
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - session.rateWindowStart >= 1.0 {
+            session.rateWindowStart = now
+            session.rateWindowCount = 0
+        }
+        session.rateWindowCount += 1
+        guard session.rateWindowCount <= 64 else {
+            emitLog("SECURITY", "Peer packet rate exceeded on session \(key.uuid.uuidString.prefix(8))", .warning)
+            teardownSession(key, reason: "rate_exceeded")
             return
         }
 
@@ -284,8 +307,14 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
               packet.destinationId.count <= 80,
               packet.routeHistory.count <= 32,
               packet.returnPath.count <= 32 else {
-            emitLog("SECURITY", "Rejected invalid packet on session \(uuid.uuidString.prefix(8))", .warning)
+            emitLog("SECURITY", "Rejected invalid packet on session \(key.uuid.uuidString.prefix(8))", .warning)
             return
+        }
+        if let ctrl = packet.control {
+            guard packet.sourceId == pin.id, ctrl.unreachable.count <= 64 else {
+                emitLog("SECURITY", "Rejected spoofed control packet from \(pin.id.prefix(8))", .warning)
+                return
+            }
         }
         emitLog("CRC-PASS", "CRC+TLS verified packet from \(pin.id.prefix(8))", .info)
         onPacketReceived?(packet, pin.id)
@@ -293,8 +322,8 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
 
     // MARK: - Framing & Fragmentation
 
-    private func enqueueTlsBytes(_ bytes: Data, for uuid: UUID) -> Bool {
-        guard let session = sessions[uuid] else { return false }
+    private func enqueueTlsBytes(_ bytes: Data, for key: SessionKey) -> Bool {
+        guard let session = sessions[key] else { return false }
         let usableChunk = usableChunkSize(for: session)
         let segmentCap = min(MeshLinkFrame.maxPayloadSize, max(64, (usableChunk - BleFragments.headerSize) * 24 - 6))
         var offset = bytes.startIndex
@@ -312,21 +341,23 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
             }
             offset = end
         }
-        drainQueue(for: uuid)
+        drainQueue(for: key)
         return true
     }
 
     private func usableChunkSize(for session: Session) -> Int {
         if session.viaCentral, let p = session.peripheral {
-            return min(512, max(20, p.maximumWriteValueLength(for: .withResponse)))
+            // Use .withoutResponse to get the negotiated single-packet ATT MTU - 3 so iOS never triggers
+            // ATT Prepared Writes (preparedWrite=true), which Android's GATT server rejects.
+            return min(512, max(20, p.maximumWriteValueLength(for: .withoutResponse)))
         } else if let c = session.central {
             return min(512, max(20, c.maximumUpdateValueLength))
         }
         return 20
     }
 
-    private func drainQueue(for uuid: UUID) {
-        guard let session = sessions[uuid] else { return }
+    private func drainQueue(for key: SessionKey) {
+        guard let session = sessions[key] else { return }
         if session.viaCentral {
             guard !session.writeInFlight,
                   let p = session.peripheral,
@@ -334,6 +365,7 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
                   !session.sendQueue.isEmpty else { return }
             let chunk = session.sendQueue.removeFirst()
             session.writeInFlight = true
+            session.writeStartedAt = Date()
             p.writeValue(chunk, for: tx, type: .withResponse)
         } else {
             guard let pm = peripheralManager,
@@ -355,8 +387,8 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
         }
     }
 
-    private func handleIncomingChunk(_ chunk: Data, from uuid: UUID) {
-        guard let session = sessions[uuid] else { return }
+    private func handleIncomingChunk(_ chunk: Data, from key: SessionKey) {
+        guard let session = sessions[key] else { return }
         do {
             guard let frameBytes = try session.assembler.accept(chunk) else { return }
             let decoded = MeshLinkFrame.decode(frameBytes)
@@ -364,30 +396,30 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
             case .success(let frameType, let payload, _):
                 guard frameType == MeshLinkFrame.frameTypeTls else {
                     emitLog("BLE-REJECT", "Non-TLS frame rejected (protocol 2 required)", .warning)
-                    teardownSession(uuid, reason: "non_tls_frame")
+                    teardownSession(key, reason: "non_tls_frame")
                     return
                 }
                 startTlsHandshake(for: session)
                 try session.tls?.receive(payload)
             case .crcError(_, _, let recv, let calc):
                 emitLog("CRC-FAIL", "CRC mismatch recv=0x\(String(recv, radix: 16)) calc=0x\(String(calc, radix: 16))", .warning)
-                teardownSession(uuid, reason: "crc_error")
+                teardownSession(key, reason: "crc_error")
             case .corruptedHeader(let reason):
                 emitLog("BLE-REJECT", "Corrupted header: \(reason)", .warning)
-                teardownSession(uuid, reason: "corrupt_header")
+                teardownSession(key, reason: "corrupt_header")
             }
         } catch {
             emitLog("FRAGMENT", "Fragment/TLS error: \(error.localizedDescription)", .warning)
-            teardownSession(uuid, reason: "fragment_or_tls_error")
+            teardownSession(key, reason: "fragment_or_tls_error")
         }
     }
 
-    private func teardownSession(_ uuid: UUID, reason: String) {
-        guard let session = sessions.removeValue(forKey: uuid) else { return }
+    private func teardownSession(_ key: SessionKey, reason: String) {
+        guard let session = sessions.removeValue(forKey: key) else { return }
         session.tls?.close()
         if let p = session.peripheral { centralManager?.cancelPeripheralConnection(p) }
-        if let nodeId = session.nodeId, nodeIdToUUID[nodeId] == uuid {
-            nodeIdToUUID.removeValue(forKey: nodeId)
+        if let nodeId = session.nodeId, nodeIdToSession[nodeId] == key {
+            nodeIdToSession.removeValue(forKey: nodeId)
             let name = peerInfo.removeValue(forKey: nodeId)?.displayName ?? String(nodeId.prefix(8))
             connectedPeers = peerInfo.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
             emitLog("BLE-DISCONNECT", "Disconnected \(name) (\(reason))", .warning)
@@ -396,7 +428,43 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
         refreshDiscoveredFlags()
     }
 
+    private func startHealthWatchdog() {
+        healthTimer?.invalidate()
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.checkSessionHealth()
+            }
+        }
+    }
+
+    private func checkSessionHealth() {
+        guard isRunning else { return }
+        let now = Date()
+        for (key, session) in Array(sessions) {
+            if session.assembler.expire() > 0 {
+                emitLog("BLE-HEALTH", "Fragment expired on \(key.uuid.uuidString.prefix(8)); resetting TLS link", .warning)
+                teardownSession(key, reason: "fragment_expired")
+                continue
+            }
+            if !session.isReady && now.timeIntervalSince(session.createdAt) > 20 {
+                emitLog("BLE-HEALTH", "Handshake timeout on \(key.uuid.uuidString.prefix(8))", .warning)
+                teardownSession(key, reason: "handshake_timeout")
+                continue
+            }
+            if session.writeInFlight, let started = session.writeStartedAt, now.timeIntervalSince(started) > 15 {
+                emitLog("BLE-HEALTH", "Stuck GATT write on \(key.uuid.uuidString.prefix(8))", .warning)
+                teardownSession(key, reason: "write_timeout")
+            }
+        }
+        // Periodically refresh BLE scan when no peers are connected so dropped/failed Android peers are re-discovered.
+        if connectedPeers.isEmpty && centralManager?.state == .poweredOn && now.timeIntervalSince(lastScanRefresh) >= 20 {
+            centralManager?.stopScan()
+            startScanning()
+        }
+    }
+
     private func startScanning() {
+        lastScanRefresh = Date()
         centralManager?.scanForPeripherals(
             withServices: [Self.serviceUUID],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
@@ -450,7 +518,10 @@ final class CoreBluetoothTransport: NSObject, ObservableObject {
 
     private func refreshDiscoveredFlags() {
         for i in discoveredPeers.indices {
-            discoveredPeers[i].isConnected = sessions[discoveredPeers[i].id]?.isReady == true
+            let pid = discoveredPeers[i].id
+            discoveredPeers[i].isConnected =
+                sessions[SessionKey(uuid: pid, viaCentral: true)]?.isReady == true ||
+                sessions[SessionKey(uuid: pid, viaCentral: false)]?.isReady == true
         }
     }
 
@@ -471,8 +542,17 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
             case .poweredOn:
                 if isRunning { startScanning() }
             case .poweredOff:
+                for key in Array(sessions.keys) {
+                    teardownSession(key, reason: "bluetooth_off")
+                }
+                discoveredPeers.removeAll()
                 bluetoothStatusText = "Bluetooth is turned off"
                 emitLog("BLE-ERROR", "Bluetooth radio is turned off!", .error)
+            case .resetting:
+                for key in Array(sessions.keys) where key.viaCentral {
+                    teardownSession(key, reason: "bluetooth_resetting")
+                }
+                bluetoothStatusText = "Bluetooth resetting..."
             case .unauthorized:
                 bluetoothStatusText = "Bluetooth permission denied in Settings"
             case .unsupported:
@@ -493,14 +573,18 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
         let uuid = peripheral.identifier
         MainActor.assumeIsolated {
             peripherals[uuid] = peripheral
-            let peer = DiscoveredPeer(id: uuid, name: name, tokenHex: tokenHex, rssi: rssiValue, isConnected: sessions[uuid]?.isReady == true)
+            let centralKey = SessionKey(uuid: uuid, viaCentral: true)
+            let isAlreadyConnected =
+                sessions[centralKey]?.isReady == true ||
+                sessions[SessionKey(uuid: uuid, viaCentral: false)]?.isReady == true
+            let peer = DiscoveredPeer(id: uuid, name: name, tokenHex: tokenHex, rssi: rssiValue, isConnected: isAlreadyConnected)
             if let idx = discoveredPeers.firstIndex(where: { $0.id == uuid }) {
                 discoveredPeers[idx] = peer
             } else {
                 discoveredPeers.append(peer)
             }
             // Android cannot auto-dial iOS (iOS omits custom 128-bit service data), so iOS initiates when discovering Android tokens.
-            if isRunning, let tokenHex, sessions[uuid] == nil, tokenHex != MeshProtocol.nodeTokenHex(localNodeId) {
+            if isRunning, let tokenHex, sessions[centralKey] == nil, tokenHex != MeshProtocol.nodeTokenHex(localNodeId) {
                 let now = Date()
                 if autoDialCooldown[uuid].map({ now.timeIntervalSince($0) > 8 }) ?? true {
                     autoDialCooldown[uuid] = now
@@ -514,9 +598,13 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         let uuid = peripheral.identifier
         MainActor.assumeIsolated {
-            let session = Session(uuid: uuid, viaCentral: true)
+            let key = SessionKey(uuid: uuid, viaCentral: true)
+            if sessions[key] != nil {
+                teardownSession(key, reason: "replaced_central_session")
+            }
+            let session = Session(key: key)
             session.peripheral = peripheral
-            sessions[uuid] = session
+            sessions[key] = session
             peripheral.delegate = self
             emitLog("BLE-STATE", "GATT connected to \(uuid.uuidString.prefix(8)); discovering MeshLink service...", .info)
             peripheral.discoverServices([Self.serviceUUID])
@@ -524,8 +612,10 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        let uuid = peripheral.identifier
         let msg = error?.localizedDescription ?? "unknown"
         MainActor.assumeIsolated {
+            teardownSession(SessionKey(uuid: uuid, viaCentral: true), reason: "connect_failed")
             emitLog("BLE-ERROR", "Connection failed: \(msg)", .error)
         }
     }
@@ -533,7 +623,7 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let uuid = peripheral.identifier
         MainActor.assumeIsolated {
-            teardownSession(uuid, reason: "remote_disconnect")
+            teardownSession(SessionKey(uuid: uuid, viaCentral: true), reason: "remote_disconnect")
         }
     }
 }
@@ -542,29 +632,56 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
 
 extension CoreBluetoothTransport: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let services = peripheral.services else { return }
-        for service in services where service.uuid == Self.serviceUUID {
+        let uuid = peripheral.identifier
+        let errMsg = error?.localizedDescription
+        let matched = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID })
+        MainActor.assumeIsolated {
+            let key = SessionKey(uuid: uuid, viaCentral: true)
+            guard errMsg == nil, let service = matched else {
+                emitLog("BLE-ERROR", "Service discovery failed: \(errMsg ?? "MeshLink service missing")", .error)
+                teardownSession(key, reason: "service_discovery_failed")
+                return
+            }
             peripheral.discoverCharacteristics([Self.txCharUUID, Self.rxCharUUID], for: service)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
         let uuid = peripheral.identifier
+        let errMsg = error?.localizedDescription
+        let chars = service.characteristics
         MainActor.assumeIsolated {
-            guard let session = sessions[uuid] else { return }
+            let key = SessionKey(uuid: uuid, viaCentral: true)
+            guard errMsg == nil, let chars, let session = sessions[key] else {
+                emitLog("BLE-ERROR", "Characteristic discovery failed: \(errMsg ?? "missing")", .error)
+                teardownSession(key, reason: "char_discovery_failed")
+                return
+            }
+            var rxFound: CBCharacteristic?
             for ch in chars {
                 if ch.uuid == Self.txCharUUID { session.txChar = ch }
-                if ch.uuid == Self.rxCharUUID { peripheral.setNotifyValue(true, for: ch) }
+                if ch.uuid == Self.rxCharUUID { rxFound = ch }
             }
+            guard session.txChar != nil, let rx = rxFound else {
+                emitLog("BLE-ERROR", "Peer missing MeshLink TX/RX characteristics", .error)
+                teardownSession(key, reason: "missing_characteristics")
+                return
+            }
+            peripheral.setNotifyValue(true, for: rx)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, characteristic.isNotifying else { return }
         let uuid = peripheral.identifier
+        let errMsg = error?.localizedDescription
+        let notifying = characteristic.isNotifying
         MainActor.assumeIsolated {
-            guard let session = sessions[uuid] else { return }
+            let key = SessionKey(uuid: uuid, viaCentral: true)
+            guard errMsg == nil, notifying, let session = sessions[key] else {
+                emitLog("BLE-ERROR", "RX indication enable failed: \(errMsg ?? "not notifying")", .error)
+                teardownSession(key, reason: "notify_enable_failed")
+                return
+            }
             emitLog("BLE-NOTIFY", "RX indications enabled; starting TLS 1.2 handshake", .success)
             startTlsHandshake(for: session)
         }
@@ -573,18 +690,21 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         let uuid = peripheral.identifier
         let failed = error != nil
+        let errMsg = error?.localizedDescription
         MainActor.assumeIsolated {
-            guard let session = sessions[uuid] else { return }
+            let key = SessionKey(uuid: uuid, viaCentral: true)
+            guard let session = sessions[key] else { return }
             session.writeInFlight = false
+            session.writeStartedAt = nil
             if failed {
-                emitLog("BLE-WRITE", "Write failed: \(error?.localizedDescription ?? "err")", .error)
-                teardownSession(uuid, reason: "write_failed")
+                emitLog("BLE-WRITE", "Write failed: \(errMsg ?? "err")", .error)
+                teardownSession(key, reason: "write_failed")
             } else if session.sendQueue.isEmpty {
                 let completed = session.lastTxMessageIds
                 session.lastTxMessageIds.removeAll()
                 completed.forEach { onPacketSent?($0) }
             } else {
-                drainQueue(for: uuid)
+                drainQueue(for: key)
             }
         }
     }
@@ -593,7 +713,7 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
         guard error == nil, let value = characteristic.value else { return }
         let uuid = peripheral.identifier
         MainActor.assumeIsolated {
-            handleIncomingChunk(value, from: uuid)
+            handleIncomingChunk(value, from: SessionKey(uuid: uuid, viaCentral: true))
         }
     }
 }
@@ -605,7 +725,14 @@ extension CoreBluetoothTransport: CBPeripheralManagerDelegate {
         let state = peripheral.state
         MainActor.assumeIsolated {
             isBluetoothOff = (state == .poweredOff)
-            if state == .poweredOn, isRunning { setupServiceAndAdvertise() }
+            if state == .poweredOff || state == .resetting {
+                serviceAdded = false
+                for key in Array(sessions.keys) where !key.viaCentral {
+                    teardownSession(key, reason: "peripheral_radio_reset")
+                }
+            } else if state == .poweredOn, isRunning {
+                setupServiceAndAdvertise()
+            }
             updateStatusText()
         }
     }
@@ -614,6 +741,7 @@ extension CoreBluetoothTransport: CBPeripheralManagerDelegate {
         let errMsg = error?.localizedDescription
         MainActor.assumeIsolated {
             if let errMsg {
+                serviceAdded = false
                 emitLog("BLE-ERROR", "GATT service failed: \(errMsg)", .error)
                 return
             }
@@ -630,9 +758,13 @@ extension CoreBluetoothTransport: CBPeripheralManagerDelegate {
     nonisolated func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         let uuid = central.identifier
         MainActor.assumeIsolated {
-            let session = Session(uuid: uuid, viaCentral: false)
+            let key = SessionKey(uuid: uuid, viaCentral: false)
+            if sessions[key] != nil {
+                teardownSession(key, reason: "replaced_peripheral_session")
+            }
+            let session = Session(key: key)
             session.central = central
-            sessions[uuid] = session
+            sessions[key] = session
             emitLog("BLE-PERIPHERAL", "Central subscribed to RX indications; awaiting TLS ClientHello", .info)
         }
     }
@@ -640,7 +772,7 @@ extension CoreBluetoothTransport: CBPeripheralManagerDelegate {
     nonisolated func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
         let uuid = central.identifier
         MainActor.assumeIsolated {
-            teardownSession(uuid, reason: "central_unsubscribed")
+            teardownSession(SessionKey(uuid: uuid, viaCentral: false), reason: "central_unsubscribed")
         }
     }
 
@@ -651,12 +783,19 @@ extension CoreBluetoothTransport: CBPeripheralManagerDelegate {
                 peripheral.respond(to: first, withResult: .attributeNotFound)
                 return
             }
-            for req in requests {
-                if let value = req.value {
-                    handleIncomingChunk(value, from: req.central.identifier)
-                }
+            guard requests.allSatisfy({ $0.offset == 0 }) else {
+                peripheral.respond(to: first, withResult: .invalidOffset)
+                return
+            }
+            // Acknowledge the ATT Write Request before running TLS/sending outbound indications.
+            let payloads: [(SessionKey, Data)] = requests.compactMap { req in
+                guard let value = req.value else { return nil }
+                return (SessionKey(uuid: req.central.identifier, viaCentral: false), value)
             }
             peripheral.respond(to: first, withResult: .success)
+            for (key, value) in payloads {
+                handleIncomingChunk(value, from: key)
+            }
         }
     }
 
@@ -674,8 +813,8 @@ extension CoreBluetoothTransport: CBPeripheralManagerDelegate {
 
     nonisolated func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
         MainActor.assumeIsolated {
-            for (uuid, session) in sessions where !session.viaCentral {
-                drainQueue(for: uuid)
+            for (key, session) in sessions where !session.viaCentral {
+                drainQueue(for: key)
             }
         }
     }

@@ -222,10 +222,14 @@ final class SecureTransportTlsPipe {
         let cert = chain[0]
         guard let pubKey = SecCertificateCopyKey(cert),
               let attrs = SecKeyCopyAttributes(pubKey) as? [String: Any],
-              (attrs[kSecAttrKeyType as String] as? String) == (kSecAttrKeyTypeECSECPrimeRandom as String) else {
+              (attrs[kSecAttrKeyType as String] as? String) == (kSecAttrKeyTypeECSECPrimeRandom as String),
+              (attrs[kSecAttrKeySizeInBits as String] as? Int) == 256 else {
             throw PipeError.peerTrustFailed("Peer cert must be EC P-256")
         }
         let der = SecCertificateCopyData(cert) as Data
+        guard Asn1Der.checkCertificateValidity(der) else {
+            throw PipeError.peerTrustFailed("Peer cert is expired or not yet valid")
+        }
         if !discoverParticipants && !verifyPinnedCert(der) {
             throw PipeError.peerTrustFailed("Unverified peer cert")
         }

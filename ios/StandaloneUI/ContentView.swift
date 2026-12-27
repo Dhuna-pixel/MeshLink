@@ -13,6 +13,7 @@ struct RootView: View {
     @EnvironmentObject private var mesh: CoreBluetoothTransport
     @AppStorage("profileName") private var profileName = ""
     @AppStorage("appearance") private var appearance = "System"
+    @State private var bluetoothAlertDismissed = false
 
     var body: some View {
         Group {
@@ -34,16 +35,23 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(appearance == "Light" ? .light : appearance == "Dark" ? .dark : nil)
+        .onChange(of: mesh.isBluetoothOff) { _, isOff in
+            if !isOff { bluetoothAlertDismissed = false }
+        }
+        .onChange(of: mesh.isRunning) { _, running in
+            if running { bluetoothAlertDismissed = false }
+        }
         .alert("Bluetooth is turned off", isPresented: Binding(
-            get: { mesh.isBluetoothOff && mesh.isRunning },
-            set: { _ in }
+            get: { mesh.isBluetoothOff && mesh.isRunning && !bluetoothAlertDismissed },
+            set: { if !$0 { bluetoothAlertDismissed = true } }
         )) {
             Button("Open Settings") {
+                bluetoothAlertDismissed = true
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
                 }
             }
-            Button("OK", role: .cancel) {}
+            Button("OK", role: .cancel) { bluetoothAlertDismissed = true }
         } message: {
             Text("MeshLink needs Bluetooth enabled to discover nearby Android and iOS devices and relay emergency messages.")
         }
@@ -295,7 +303,7 @@ struct ConversationList: View {
                     Section("Select Members (up to 7 others)") {
                         let known = store.knownProfiles.map { $0.profile.card }
                         if known.isEmpty {
-                            Text("Connect to peers or scan QR codes first to add signed members.")
+                            Text("Connect to nearby peers over BLE first so their signed profiles are available.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -405,6 +413,19 @@ struct ConversationView: View {
                     .padding(.horizontal)
                     .padding(.vertical, 4)
                     .background(Color(.secondarySystemBackground))
+                } else if convo.kind == .group && store.isGroupReadOnly(convo.groupID) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.fill.xmark")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                        Text("You left or were removed from this group")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 4)
+                    .background(Color(.secondarySystemBackground))
                 }
 
                 ScrollViewReader { proxy in
@@ -429,20 +450,24 @@ struct ConversationView: View {
 
             Divider()
 
+            let readOnlyGroup = conversation?.kind == .group && store.isGroupReadOnly(conversation?.groupID)
             HStack(spacing: 10) {
                 Button { showingLocationComposer = true } label: {
                     Image(systemName: "mappin.and.ellipse").font(.title3)
                 }
+                .disabled(readOnlyGroup)
                 .accessibilityLabel("Share GPS pin")
 
                 Button { showingDictation = true } label: {
                     Image(systemName: "mic.fill").font(.title3)
                 }
+                .disabled(readOnlyGroup)
                 .accessibilityLabel("Offline dictation")
 
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField(readOnlyGroup ? "Read-only group" : "Message", text: $draft, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
+                    .disabled(readOnlyGroup)
 
                 Button {
                     store.send(draft, to: id)
@@ -450,7 +475,7 @@ struct ConversationView: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title)
                 }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(readOnlyGroup || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding()
         }
@@ -567,11 +592,6 @@ struct ConversationView: View {
                 } else {
                     Button("Copy text") {
                         UIPasteboard.general.string = msg.text
-                    }
-                }
-                if msg.outgoing && msg.readStatus != .read {
-                    Button("Simulate read receipt") {
-                        store.simulateReadReceipt(for: msg.id, in: id)
                     }
                 }
                 Button("Delete for me", role: .destructive) {
@@ -1029,13 +1049,21 @@ struct ChannelDetailsView: View {
     let conversationID: UUID
     @State private var name = ""
     @State private var description = ""
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Details") {
                     TextField("Channel name", text: $name)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                     TextField("Description", text: $description)
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.caption).foregroundStyle(.red)
+                    }
                 }
                 if let convo = store.conversations.first(where: { $0.id == conversationID }) {
                     Section("Encryption") {
@@ -1055,8 +1083,12 @@ struct ChannelDetailsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        store.updateChannel(conversationID, name: name, description: description)
-                        dismiss()
+                        do {
+                            try store.updateChannel(conversationID, name: name, description: description)
+                            dismiss()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
                     }
                 }
             }
@@ -1073,6 +1105,7 @@ struct LocationComposerView: View {
     @State private var label = ""
     @State private var latText = ""
     @State private var lonText = ""
+    @State private var capturedAccuracy: Int? = nil
     @StateObject private var locator = OneShotLocator()
 
     var body: some View {
@@ -1080,16 +1113,23 @@ struct LocationComposerView: View {
             Form {
                 Section("GPS Pin (< 96-byte RFC 5870 geo: URI)") {
                     TextField("Label (optional)", text: $label)
-                    TextField("Latitude (-90 to 90)", text: $latText).keyboardType(.decimalPad)
-                    TextField("Longitude (-180 to 180)", text: $lonText).keyboardType(.decimalPad)
+                    TextField("Latitude (-90 to 90)", text: $latText).keyboardType(.numbersAndPunctuation)
+                    TextField("Longitude (-180 to 180)", text: $lonText).keyboardType(.numbersAndPunctuation)
                 }
                 Section {
                     Button("Use current location") {
                         locator.request { coord, acc in
-                            latText = String(format: "%.6f", coord.latitude)
-                            lonText = String(format: "%.6f", coord.longitude)
-                            if let acc { label = label.isEmpty ? "Current location (±\(Int(acc))m)" : label }
+                            let posix = Locale(identifier: "en_US_POSIX")
+                            latText = String(format: "%.6f", locale: posix, coord.latitude)
+                            lonText = String(format: "%.6f", locale: posix, coord.longitude)
+                            if let acc, acc >= 0 {
+                                capturedAccuracy = Int(acc.rounded())
+                                if label.isEmpty { label = "Current location" }
+                            }
                         }
+                    }
+                    if let acc = capturedAccuracy {
+                        Text("GPS accuracy: ±\(acc) m").font(.caption).foregroundStyle(.secondary)
                     }
                     if let err = locator.errorText {
                         Text(err).font(.caption).foregroundStyle(.red)
@@ -1101,12 +1141,20 @@ struct LocationComposerView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") {
-                        if let lat = Double(latText), let lon = Double(lonText) {
-                            let loc = DemoLocation(label: label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Shared pin" : label, latitude: lat, longitude: lon)
+                        if let lat = Double(latText.trimmingCharacters(in: .whitespaces)),
+                           let lon = Double(lonText.trimmingCharacters(in: .whitespaces)) {
+                            let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let loc = DemoLocation(
+                                label: cleanLabel.isEmpty ? "Shared pin" : cleanLabel,
+                                latitude: lat,
+                                longitude: lon,
+                                accuracyMeters: capturedAccuracy
+                            )
                             if loc.isValid { onSend(loc); dismiss() }
                         }
                     }
-                    .disabled((Double(latText).map { (-90...90).contains($0) } ?? false) == false || (Double(lonText).map { (-180...180).contains($0) } ?? false) == false)
+                    .disabled((Double(latText.trimmingCharacters(in: .whitespaces)).map { (-90...90).contains($0) } ?? false) == false ||
+                              (Double(lonText.trimmingCharacters(in: .whitespaces)).map { (-180...180).contains($0) } ?? false) == false)
                 }
             }
         }
@@ -1117,6 +1165,7 @@ final class OneShotLocator: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published var errorText: String?
     private let manager = CLLocationManager()
     private var callback: ((CLLocationCoordinate2D, CLLocationAccuracy?) -> Void)?
+    private var pendingRequest = false
 
     override init() {
         super.init()
@@ -1126,17 +1175,45 @@ final class OneShotLocator: NSObject, ObservableObject, CLLocationManagerDelegat
     func request(_ cb: @escaping (CLLocationCoordinate2D, CLLocationAccuracy?) -> Void) {
         callback = cb
         errorText = nil
-        manager.requestWhenInUseAuthorization()
-        manager.requestLocation()
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            pendingRequest = false
+            manager.requestLocation()
+        case .notDetermined:
+            pendingRequest = true
+            manager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            pendingRequest = false
+            errorText = "Location permission denied. Enable Location access in Settings."
+        @unknown default:
+            pendingRequest = true
+            manager.requestWhenInUseAuthorization()
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard pendingRequest else { return }
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            pendingRequest = false
+            manager.requestLocation()
+        case .denied, .restricted:
+            pendingRequest = false
+            errorText = "Location permission denied. Enable Location access in Settings."
+        default:
+            break
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.first else { return }
+        pendingRequest = false
         callback?(loc.coordinate, loc.horizontalAccuracy > 0 ? loc.horizontalAccuracy : nil)
         callback = nil
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        pendingRequest = false
         errorText = error.localizedDescription
     }
 }
@@ -1232,6 +1309,7 @@ final class OfflineDictationController: ObservableObject {
     private let audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    private var tapInstalled = false
 
     func start() {
         errorText = nil
@@ -1241,58 +1319,95 @@ final class OfflineDictationController: ObservableObject {
                     self?.errorText = "Speech recognition permission denied."
                     return
                 }
-                guard let sr = SFSpeechRecognizer(), sr.supportsOnDeviceRecognition else {
-                    self.errorText = "On-device speech recognition is unavailable for this device/language."
-                    return
-                }
-                let req = SFSpeechAudioBufferRecognitionRequest()
-                req.requiresOnDeviceRecognition = true
-                req.shouldReportPartialResults = true
-                self.request = req
-                let input = self.audioEngine.inputNode
-                let format = input.outputFormat(forBus: 0)
-                input.removeTap(onBus: 0)
-                input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
-                    req.append(buf)
-                    if let ch = buf.floatChannelData?[0] {
-                        let count = Int(buf.frameLength)
-                        var sum: Float = 0
-                        for i in 0..<count { sum += ch[i] * ch[i] }
-                        let rms = sqrt(sum / max(1, Float(count)))
-                        DispatchQueue.main.async {
-                            self?.level = min(1.0, rms * 12.0)
-                            self?.phase += 0.35
+                AVAudioApplication.requestRecordPermission { [weak self] micGranted in
+                    DispatchQueue.main.async {
+                        guard let self, micGranted else {
+                            self?.errorText = "Microphone permission denied."
+                            return
                         }
+                        self.beginRecording()
                     }
-                }
-                self.audioEngine.prepare()
-                do {
-                    try self.audioEngine.start()
-                    self.isListening = true
-                    self.task = sr.recognitionTask(with: req) { [weak self] res, err in
-                        if let res {
-                            DispatchQueue.main.async { self?.transcript = res.bestTranscription.formattedString }
-                        }
-                        if err != nil {
-                            DispatchQueue.main.async { self?.stop() }
-                        }
-                    }
-                } catch {
-                    self.errorText = error.localizedDescription
                 }
             }
         }
     }
 
+    private func beginRecording() {
+        guard let sr = SFSpeechRecognizer(), sr.supportsOnDeviceRecognition else {
+            self.errorText = "On-device speech recognition is unavailable for this device/language."
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            self.errorText = "Audio session error: \(error.localizedDescription)"
+            return
+        }
+
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        self.request = req
+
+        let input = self.audioEngine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 && format.channelCount > 0 else {
+            self.errorText = "Microphone audio format unavailable."
+            return
+        }
+        if tapInstalled {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
+            req.append(buf)
+            if let ch = buf.floatChannelData?[0] {
+                let count = Int(buf.frameLength)
+                var sum: Float = 0
+                for i in 0..<count { sum += ch[i] * ch[i] }
+                let rms = sqrt(sum / max(1, Float(count)))
+                DispatchQueue.main.async {
+                    self?.level = min(1.0, rms * 12.0)
+                    self?.phase += 0.35
+                }
+            }
+        }
+        tapInstalled = true
+        self.audioEngine.prepare()
+        do {
+            try self.audioEngine.start()
+            self.isListening = true
+            self.task = sr.recognitionTask(with: req) { [weak self] res, err in
+                if let res {
+                    DispatchQueue.main.async { self?.transcript = res.bestTranscription.formattedString }
+                }
+                if err != nil {
+                    DispatchQueue.main.async { self?.stop() }
+                }
+            }
+        } catch {
+            self.stop()
+            self.errorText = error.localizedDescription
+        }
+    }
+
     func stop() {
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         request?.endAudio()
         task?.cancel()
         request = nil
         task = nil
         isListening = false
         level = 0
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
@@ -1433,6 +1548,17 @@ struct NotificationPreferencesView: View {
     var body: some View {
         Form {
             Toggle("Enable local notifications", isOn: $enabled)
+                .onChange(of: enabled) { _, isOn in
+                    guard isOn else { return }
+                    Task {
+                        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+                        if !granted {
+                            feedback = "Notification permission denied in iOS Settings."
+                        } else {
+                            feedback = ""
+                        }
+                    }
+                }
             Toggle("Play sound", isOn: $sound)
             Button("Schedule 5s test notification") {
                 Task { await scheduleTest() }

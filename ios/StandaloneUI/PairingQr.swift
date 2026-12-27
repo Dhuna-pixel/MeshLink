@@ -112,29 +112,79 @@ struct QrScannerRepresentable: UIViewControllerRepresentable {
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: QrScannerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: QrScannerViewController, context: Context) {
+        uiViewController.onScanned = onScanned
+    }
 }
 
 final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onScanned: ((String) -> Void)?
     private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.meshlink.qr.session", qos: .userInitiated)
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var statusLabel: UILabel?
+    private var didConfigure = false
     private var didEmit = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configureAndStart()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if granted {
+                        self.configureAndStart()
+                    } else {
+                        self.showStatus("Camera permission denied. Enable Camera access in Settings to scan QR codes.")
+                    }
+                }
+            }
+        default:
+            showStatus("Camera permission denied. Enable Camera access in Settings to scan QR codes.")
+        }
+    }
+
+    private func showStatus(_ message: String) {
+        statusLabel?.removeFromSuperview()
+        let label = UILabel()
+        label.text = message
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .callout)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
+        statusLabel = label
+    }
+
+    private func configureAndStart() {
+        guard !didConfigure else { return }
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
+            showStatus("Camera unavailable on this device.")
             return
         }
         session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return }
+        guard session.canAddOutput(output) else {
+            showStatus("QR metadata scanner unavailable.")
+            return
+        }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
         output.metadataObjectTypes = [.qr]
+        didConfigure = true
 
         let layer = AVCaptureVideoPreviewLayer(session: session)
         layer.videoGravity = .resizeAspectFill
@@ -142,7 +192,7 @@ final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputOb
         view.layer.addSublayer(layer)
         previewLayer = layer
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        sessionQueue.async { [weak self] in
             self?.session.startRunning()
         }
     }
@@ -154,8 +204,10 @@ final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputOb
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.session.stopRunning()
+        sessionQueue.async { [weak self] in
+            if self?.session.isRunning == true {
+                self?.session.stopRunning()
+            }
         }
     }
 
@@ -165,7 +217,9 @@ final class QrScannerViewController: UIViewController, AVCaptureMetadataOutputOb
               obj.type == .qr,
               let text = obj.stringValue else { return }
         didEmit = true
-        session.stopRunning()
+        sessionQueue.async { [weak self] in
+            self?.session.stopRunning()
+        }
         onScanned?(text)
     }
 }

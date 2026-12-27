@@ -59,12 +59,69 @@ enum Asn1Der {
         tlv(tag: 0x0C, content: Data(string.utf8))
     }
 
+    static func utcTime(_ date: Date) -> Data {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(secondsFromGMT: 0)
+        df.dateFormat = "yyMMddHHmmss'Z'"
+        return tlv(tag: 0x17, content: Data(df.string(from: date).utf8))
+    }
+
     static func generalizedTime(_ date: Date) -> Data {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.timeZone = TimeZone(secondsFromGMT: 0)
         df.dateFormat = "yyyyMMddHHmmss'Z'"
         return tlv(tag: 0x18, content: Data(df.string(from: date).utf8))
+    }
+
+    /// RFC 5280 §4.1.2.5: dates through 2049 MUST use UTCTime (0x17); 2050+ use GeneralizedTime (0x18).
+    static func x509Time(_ date: Date) -> Data {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let year = cal.component(.year, from: date)
+        return (1950...2049).contains(year) ? utcTime(date) : generalizedTime(date)
+    }
+
+    private static func parseTimeElement(_ data: Data, element: Element) -> Date? {
+        let slice = data.subdata(in: (data.startIndex + element.contentStart)..<(data.startIndex + element.end))
+        guard let str = String(data: slice, encoding: .ascii) else { return nil }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(secondsFromGMT: 0)
+        switch element.tag {
+        case 0x17: // UTCTime
+            df.dateFormat = "yyMMddHHmmss'Z'"
+            return df.date(from: str)
+        case 0x18: // GeneralizedTime
+            df.dateFormat = "yyyyMMddHHmmss'Z'"
+            return df.date(from: str)
+        default:
+            return nil
+        }
+    }
+
+    /// Verifies that an X.509 DER certificate's NotBefore <= now <= NotAfter validity window holds.
+    static func checkCertificateValidity(_ der: Data, now: Date = Date()) -> Bool {
+        guard let outer = parseElement(der, at: 0), outer.tag == 0x30,
+              let tbs = parseElement(der, at: outer.contentStart), tbs.tag == 0x30 else { return false }
+        var pos = tbs.contentStart
+        guard let first = parseElement(der, at: pos) else { return false }
+        if first.tag == 0xA0 { // optional explicit [0] version
+            pos = first.end
+        }
+        // serialNumber (INTEGER), signature (SEQUENCE), issuer (SEQUENCE), validity (SEQUENCE)
+        guard let serial = parseElement(der, at: pos), serial.tag == 0x02,
+              let sigAlg = parseElement(der, at: serial.end), sigAlg.tag == 0x30,
+              let issuer = parseElement(der, at: sigAlg.end), issuer.tag == 0x30,
+              let validity = parseElement(der, at: issuer.end), validity.tag == 0x30,
+              let notBeforeEl = parseElement(der, at: validity.contentStart),
+              let notAfterEl = parseElement(der, at: notBeforeEl.end),
+              let notBefore = parseTimeElement(der, element: notBeforeEl),
+              let notAfter = parseTimeElement(der, element: notAfterEl) else {
+            return false
+        }
+        return now >= notBefore && now <= notAfter
     }
 
     static func explicit(tagIndex: UInt8, content: Data) -> Data {
@@ -138,7 +195,7 @@ enum Asn1Der {
         let sigAlg = sequence([oid(oidEcdsaWithSha256)])
         let rdn = set([sequence([oid(oidCommonName), utf8String(commonName)])])
         let name = sequence([rdn])
-        let validity = sequence([generalizedTime(now), generalizedTime(expiry)])
+        let validity = sequence([x509Time(now), x509Time(expiry)])
         let spki = sequence([
             sequence([oid(oidEcPublicKey), oid(oidPrime256v1)]),
             bitString(publicKeyX963)
@@ -186,7 +243,7 @@ enum RsaOaepSha256Mgf1Sha1 {
 
     static func encrypt(_ message: Data, publicKey: SecKey) throws -> Data {
         let k = SecKeyGetBlockSize(publicKey)
-        guard message.count <= k - 2 * hLen - 2 else {
+        guard k >= 2 * hLen + 2, message.count <= k - 2 * hLen - 2 else {
             throw NSError(domain: "RSA-OAEP", code: 1, userInfo: [NSLocalizedDescriptionKey: "Message too long for OAEP"])
         }
         let ps = Data(repeating: 0, count: k - message.count - 2 * hLen - 2)
@@ -211,6 +268,9 @@ enum RsaOaepSha256Mgf1Sha1 {
 
     static func decrypt(_ ciphertext: Data, privateKey: SecKey) throws -> Data {
         let k = SecKeyGetBlockSize(privateKey)
+        guard k >= 2 * hLen + 2 else {
+            throw NSError(domain: "RSA-OAEP", code: 4, userInfo: [NSLocalizedDescriptionKey: "RSA key too small for OAEP"])
+        }
         var error: Unmanaged<CFError>?
         guard var em = SecKeyCreateDecryptedData(privateKey, .rsaEncryptionRaw, ciphertext as CFData, &error) as Data? else {
             throw error?.takeRetainedValue() ?? NSError(domain: "RSA-OAEP", code: 4, userInfo: [NSLocalizedDescriptionKey: "RSA raw decrypt failed"])
